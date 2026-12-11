@@ -188,3 +188,21 @@ input:focus, textarea:focus { border-color: var(--accent); outline: none; }
   .row.between { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* самопроверка: этапы без данных, пометки допущений, ссылка-кнопка */
+.stage.none .s-score, .stage.none .s-money { color: var(--muted); }
+.jdot.none circle { fill: var(--line); }
+.basis { color: var(--muted); font-size: 13px; }
+ul.src { padding-left: 18px; margin: 8px 0 0; }
+ul.src li { margin: 2px 0; }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent, #ff8a2a); text-decoration: underline; font: inherit; cursor: pointer; }
+.tip.small details { margin-top: 8px; }
+.tip.small ol { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
+.ai h3 { margin: 18px 0 6px; font-size: 16px; }
+
+/* база «Как это делают лучшие» */
+.bests { margin: 4px 0 16px; }
+.best { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 8px 0; }
+.best p { margin: 0 0 6px; }
+.best-h { color: var(--muted); font-size: 13px; }
+.best-type { color: var(--accent); font-weight: 600; }

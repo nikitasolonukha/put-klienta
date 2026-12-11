@@ -1,18 +1,21 @@
-import { STAGES, NICHES, QUESTIONS, CLIENT_RANGES, CHECK_RANGES, STUDIO_TOOLS, questionFor, CHECK_LEGEND } from './src/data.js';
-import { diagnose, nicheById, fmtRub, REALISTIC } from './src/score.js';
+import { STAGES, NICHES, QUESTIONS, CLIENT_RANGES, NEW_RANGES, CHECK_RANGES, STUDIO_TOOLS, questionFor, CHECK_LEGEND } from './src/data.js';
+import { diagnose, nicheById, fmtRub } from './src/score.js';
 import { analyzeReviews, splitReviews, aggregate } from './src/reviews.js';
 import { pickFixes } from './src/fixes.js';
 import { SOURCES } from './src/sources.js';
 import { DEMO_REVIEWS } from './src/demo.js';
 import { CONFIG } from './src/config.js';
+import { anonymize } from './src/privacy.js';
+import { forQuestion, byId, TYPE_LABEL } from './src/knowledge.js';
 
 const app = document.getElementById('app');
-const KEY = 'put-klienta-v1';
+const KEY = 'put-klienta-v2';
 const state = load() || fresh();
 if (state.ai?.loading) state.ai = null;
+let leadMode = null; // demo | live | unavailable — спрашиваем у сервера, не угадываем
 
 function fresh() {
-  return { step: 'start', niche: null, business: '', clients: null, check: null, answers: {}, stageIdx: 0, reviews: '', ai: null, lead: null };
+  return { step: 'start', demo: false, niche: null, business: '', visits: null, newClients: null, check: null, answers: {}, stageIdx: 0, reviews: '', rvAi: null, ai: null, lead: null, showMgr: false };
 }
 function load() { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} }
@@ -45,16 +48,16 @@ function viewStart() {
   return `
   <section class="hero">
     <p class="eyebrow">Для владельцев салонов, клиник, студий, сервисов и кафе</p>
-    <h1>Где ваш бизнес <em>теряет клиентов</em> и сколько это стоит в год</h1>
-    <p class="lead">12 вопросов о том, как клиент проходит путь от первого поиска до «вау». На выходе карта пути, потери в рублях с понятным расчётом и готовые тексты, чтобы начать исправлять уже сегодня.</p>
+    <h1>Короткая самопроверка: <em>где теряются клиенты</em> на пути к вам</h1>
+    <p class="lead">12 вопросов по шести этапам пути клиента. На выходе одно действие на завтра с готовым текстом, слабые этапы и, если вы знаете свои цифры, оценка в рублях с видимым расчётом. Это разминка перед «Анализом клиентского пути», который студия делает вместе с вами.</p>
     <div class="hero-actions">
       <button class="btn primary big" data-act="begin">Пройти за 3 минуты</button>
-      <button class="btn ghost" data-act="demo">Посмотреть пример отчёта</button>
+      <button class="btn ghost" data-act="demo">Пример на выдуманном салоне</button>
     </div>
     <ul class="facts">
       <li><b>Без регистрации</b>ответы хранятся только в вашем браузере</li>
-      <li><b>Без точных цифр</b>отвечайте на глаз, можно «не знаю»</li>
-      <li><b>С источниками</b>коэффициенты из исследований, допущения помечены</li>
+      <li><b>Можно «не знаю»</b>тогда этап не считаем в рублях и говорим, что узнать</li>
+      <li><b>Без натяжек</b>что измерено в исследованиях, а что допущение, помечено</li>
     </ul>
     ${journeySvg()}
   </section>`;
@@ -67,37 +70,34 @@ function journeySvg(stages) {
   const dot = p => {
     const st = stages?.[p.i];
     const cls = st ? scoreClass(st.score) : '';
-    return `<g class="jdot ${cls}"><circle cx="${p.x}" cy="${p.y}" r="9"/><text x="${p.x}" y="${p.y + (p.i % 2 ? -22 : 34)}" text-anchor="middle">${esc(p.s.name)}</text>${st ? `<text class="jval" x="${p.x}" y="${p.y + (p.i % 2 ? -40 : 52)}" text-anchor="middle">${st.score}</text>` : ''}</g>`;
+    return `<g class="jdot ${cls}"><circle cx="${p.x}" cy="${p.y}" r="9"/><text x="${p.x}" y="${p.y + (p.i % 2 ? -22 : 34)}" text-anchor="middle">${esc(p.s.name)}</text>${st ? `<text class="jval" x="${p.x}" y="${p.y + (p.i % 2 ? -40 : 52)}" text-anchor="middle">${st.score ?? '?'}</text>` : ''}</g>`;
   };
   return `<svg class="journey" viewBox="0 0 ${w} ${h}" role="img" aria-label="Путь клиента: ${STAGES.map(s => s.name).join(', ')}">
     <path d="${path}" class="jline"/>${pts.map(dot).join('')}</svg>`;
 }
 
-function scoreClass(v) { return v >= 75 ? 'good' : v >= 45 ? 'mid' : 'bad'; }
+function scoreClass(v) { return v === null || v === undefined ? 'none' : v >= 75 ? 'good' : v >= 45 ? 'mid' : 'bad'; }
 
 function viewProfile() {
-  const chips = (name, list, cur) => list.map((o, i) => `<button class="chip" role="radio" aria-checked="${cur === o.value}" data-${name}="${o.value}">${esc(o.label)}</button>`).join('');
-  const n = state.niche ? nicheById(state.niche) : null;
+  const chips = (name, list, cur) => list.map(o => `<button class="chip" role="radio" aria-checked="${cur === o.value}" data-${name}="${o.value}">${esc(o.label)}</button>`).join('')
+    + `<button class="chip soft" role="radio" aria-checked="${cur === 0}" data-${name}="0">не знаю</button>`;
+  const ready = state.niche && state.visits !== null && state.newClients !== null && state.check !== null;
   return `
   <section class="card step">
     ${progress(0)}
     <h2>Расскажите о бизнесе</h2>
-    <p class="muted">Нужны только для оценки в рублях. Не знаете точно, выбирайте на глаз или «не знаю».</p>
+    <p class="muted">Цифры нужны только для оценки в рублях. Не знаете — выберите «не знаю»: подставлять «типичные» числа мы не будем, просто скажем, что посчитать.</p>
     <fieldset><legend>Сфера</legend><div class="chips wrap" role="radiogroup">
       ${NICHES.map(x => `<button class="chip" role="radio" aria-checked="${state.niche === x.id}" data-niche="${x.id}">${esc(x.name)}</button>`).join('')}
     </div></fieldset>
-    <fieldset><legend>Сколько клиентов (визитов) в месяц?</legend><div class="chips" role="radiogroup">
-      ${chips('clients', CLIENT_RANGES, state.clients)}<button class="chip soft" role="radio" aria-checked="${state.clients === 0}" data-clients="0">не знаю</button>
-    </div></fieldset>
-    <fieldset><legend>${esc(CHECK_LEGEND[state.niche] || 'Средний чек одного визита?')}</legend><div class="chips" role="radiogroup">
-      ${chips('check', CHECK_RANGES, state.check)}<button class="chip soft" role="radio" aria-checked="${state.check === 0}" data-check="0">не знаю</button>
-    </div></fieldset>
-    <label class="field"><span>Название бизнеса <i>(по желанию, подставим в тексты)</i></span>
+    <fieldset><legend>Сколько визитов (чеков) в месяц, всего?</legend><div class="chips" role="radiogroup">${chips('visits', CLIENT_RANGES, state.visits)}</div></fieldset>
+    <fieldset><legend>Из них сколько новых клиентов (пришли впервые)?</legend><div class="chips" role="radiogroup">${chips('new', NEW_RANGES, state.newClients)}</div></fieldset>
+    <fieldset><legend>${esc(CHECK_LEGEND[state.niche] || 'Средний чек одного визита?')}</legend><div class="chips" role="radiogroup">${chips('check', CHECK_RANGES, state.check)}</div></fieldset>
+    <label class="field"><span>Название бизнеса <i>(по желанию, только для текстов на этой странице, никуда не отправляется)</i></span>
       <input id="business" maxlength="60" value="${esc(state.business)}" placeholder="например, Студия «Лён»"></label>
     <div class="row end">
-      <button class="btn primary" data-act="profile-next" ${state.niche && state.clients !== null && state.check !== null ? '' : 'disabled'}>Дальше</button>
+      <button class="btn primary" data-act="profile-next" ${ready ? '' : 'disabled'}>Дальше</button>
     </div>
-    ${n ? '' : ''}
   </section>`;
 }
 
@@ -119,6 +119,7 @@ function viewStage() {
       <fieldset class="q"><legend>${esc(q.text)}</legend>
         <div class="options" role="radiogroup">
           ${q.options.map((o, i) => `<button class="opt" role="radio" aria-checked="${state.answers[q.id] === i}" data-q="${q.id}" data-i="${i}">${esc(o.label)}</button>`).join('')}
+          ${q.options.some(o => o.unknown) ? '' : `<button class="opt" role="radio" aria-checked="${state.answers[q.id] === -1}" data-q="${q.id}" data-i="-1">не знаю</button>`}
         </div>
       </fieldset>`).join('')}
     <div class="row between">
@@ -128,24 +129,34 @@ function viewStage() {
   </section>`;
 }
 
+function anonReviews() {
+  return splitReviews(state.reviews || '').slice(0, 60).map(t => anonymize(t).slice(0, 500));
+}
+
 function viewReviews() {
+  const sample = state.reviews ? anonReviews().slice(0, 3) : [];
   return `
   <section class="card step">
     ${progress(7)}
-    <p class="eyebrow">По желанию, но так разбор точнее</p>
+    <p class="eyebrow">По желанию</p>
     <h2>Вставьте отзывы о себе</h2>
-    <p class="muted">Откройте свою карточку на Яндекс Картах или в 2ГИС, выделите отзывы и скопируйте сюда как есть, вместе с датами и лишним текстом. Разберём, за что вас хвалят и на что жалуются, и учтём это в карте пути.</p>
+    <p class="muted">Откройте свою карточку на Яндекс Картах или в 2ГИС, выделите отзывы и скопируйте сюда как есть. Покажем, за что вас хвалят и на что жалуются.</p>
     <label class="field"><span class="sr">Текст отзывов</span>
       <textarea id="reviews" rows="9" placeholder="Вставьте сюда 10–50 отзывов">${esc(state.reviews)}</textarea></label>
     <div class="row between wrap">
-      ${['beauty', 'other'].includes(state.niche) ? '<button class="btn ghost small" data-act="reviews-demo">Вставить пример отзывов салона</button>' : '<span></span>'}
+      ${['beauty', 'other'].includes(state.niche) ? '<button class="btn ghost small" data-act="reviews-demo">Вставить выдуманные отзывы салона</button>' : '<span></span>'}
       <span class="muted small" id="rv-count"></span>
     </div>
-    <div class="row between">
+    <div class="tip small">
+      <b>Что уйдёт нейросети, если нажать «Разобрать нейросетью».</b> Только текст отзывов. До отправки браузер убирает имена, телефоны, почту, ники и ссылки. Название бизнеса и ваши цифры не отправляются. Ничего не хранится.
+      ${sample.length ? `<details><summary>Посмотреть, как это выглядит</summary><ol>${sample.map(t => `<li>${esc(t)}</li>`).join('')}</ol></details>` : ''}
+    </div>
+    <div class="row between wrap">
       <button class="btn ghost" data-act="reviews-back">Назад</button>
-      <div class="row">
+      <div class="row wrap">
         <button class="btn ghost" data-act="reviews-skip">Пропустить</button>
-        <button class="btn primary" data-act="reviews-next">Получить разбор</button>
+        <button class="btn ghost" data-act="reviews-rules">Без нейросети</button>
+        <button class="btn primary" data-act="reviews-ai">Разобрать нейросетью</button>
       </div>
     </div>
   </section>`;
@@ -155,200 +166,250 @@ function viewAnalyzing() {
   return `<section class="card step"><p class="eyebrow">Почти готово</p><h2>Нейросеть читает ваши отзывы</h2><p class="muted">Размечаем каждый отзыв: похвала или жалоба и о чём именно. Обычно это 10–20 секунд.</p></section>`;
 }
 
-// Отзывы размечает нейросеть. Если она недоступна, отчёт строится без влияния отзывов на рубли.
-async function analyzeAndReport() {
-  state.rvAi = null;
-  const list = splitReviews(state.reviews || '').slice(0, 60);
-  if (!list.length) return go('report');
+async function analyzeAndReport(useAi) {
+  state.rvAi = null; state.ai = null; state.lead = null; state.showMgr = false;
+  const list = anonReviews();
+  if (!list.length || !useAi) return go('report');
   go('analyzing');
   try {
     const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'reviews', reviews: list.map(t => t.slice(0, 500)) }) });
+      body: JSON.stringify({ mode: 'reviews', reviews: list }) });
     const j = await r.json().catch(() => ({}));
-    if (r.ok && j.ok && Array.isArray(j.marks)) {
-      const full = splitReviews(state.reviews);
-      state.rvAi = { marks: full.map((_, i) => j.marks[i] || null) };
-    }
-  } catch {}
+    if (r.ok && j.ok && Array.isArray(j.marks)) state.rvAi = { marks: splitReviews(state.reviews).map((_, i) => j.marks[i] || null) };
+    else state.rvAi = { failed: true };
+  } catch { state.rvAi = { failed: true }; }
   save(); go('report');
 }
 
 const usedQuotes = new Set();
-// Не повторяем одну цитату под разными темами.
 function pickQuote(list = []) {
   const q = list.find(x => !usedQuotes.has(x));
   if (q) usedQuotes.add(q);
   return q;
 }
-function plural(n) {
+function plural(n, one, few, many) {
   const m10 = n % 10, m100 = n % 100;
-  const w = m10 === 1 && m100 !== 11 ? 'отзыв' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'отзыва' : 'отзывов';
-  return `${n} ${w}`;
+  return `${n} ${m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many}`;
 }
 
 function compute() {
   const niche = nicheById(state.niche || 'other');
-  const clients = state.clients || niche.clientsDefault;
-  const check = state.check || niche.checkDefault;
+  const answers = Object.fromEntries(Object.entries(state.answers).filter(([, v]) => v >= 0));
   let rv = null;
   if (state.reviews) {
     const list = splitReviews(state.reviews);
     rv = state.rvAi?.marks?.length === list.length ? aggregate(list, state.rvAi.marks, 'ai') : analyzeReviews(state.reviews);
   }
-  // Рубли двигают только отзывы, размеченные нейросетью: правила без ИИ слишком грубые.
-  const d = diagnose({ niche: niche.id, clients, check, answers: state.answers, boost: rv?.source === 'ai' ? rv.stageBoost : null });
-  let acc = d.completeness;
-  if (!state.clients) acc -= 10;
-  if (!state.check) acc -= 10;
-  if (!rv || rv.count < 5) acc -= 10;
-  return { niche, clients, check, rv, d, accuracy: Math.max(10, acc) };
+  const d = diagnose({ niche: niche.id, visits: state.visits || null, newClients: state.newClients || null, check: state.check || null, answers });
+  return { niche, rv, d };
 }
 
-function srcLinks(ids = []) {
+// Исправления этапа: только по вопросам, где ответ показал проблему.
+function fixesFor(st, d, niche) {
+  return pickFixes(st.id, d.picked, niche, state.business).filter(f => (d.picked[f.id]?.leak || 0) > 0);
+}
+
+function evidence(ids = []) {
   const list = ids.map(id => SOURCES[id]).filter(Boolean);
   if (!list.length) return '';
-  return `<p class="src">Откуда цифры: ${list.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.short)}</a>`).join(' · ')}</p>`;
+  const measured = list.filter(s => s.measured);
+  return `${measured.length ? `<ul class="src">${measured.map(s => `<li>Что измерили: ${esc(s.measured)} · где: ${esc(s.where)} · <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.short)}</a></li>`).join('')}</ul>` : ''}
+    <p class="src">Источники: ${list.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.short)}</a>`).join(' · ')}</p>`;
+}
+
+// Карточка записи базы: кто, что доказано, как делают лучшие, что сделать вам.
+function bestCard(k, compact = false) {
+  return `<div class="best">
+    <p class="best-h"><span class="best-type">${esc(TYPE_LABEL[k.type] || '')}</span> ${esc(k.who)}, ${esc(k.year)}</p>
+    <p><b>${esc(k.principle)}</b></p>
+    ${compact ? '' : `<p class="muted small">Где и как проверено: ${esc(k.evidence)}</p>`}
+    <p><i>Как делают лучшие:</i> ${esc(k.how_best_do_it)}</p>
+    <p><i>Что сделать вам:</i> ${esc(k.action)}</p>
+    <p class="src"><a href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.title)}</a>${k.recent_url ? ` · <a href="${esc(k.recent_url)}" target="_blank" rel="noopener">подтверждение ${esc(k.recent_year)}</a>` : ''}</p>
+  </div>`;
+}
+
+function viewTomorrow(d, niche) {
+  const main = d.main;
+  const fix = main ? fixesFor(main, d, niche)[0] : null;
+  if (fix) return `
+    <div class="card focus" id="tomorrow">
+      <p class="eyebrow">Действие на завтра · этап «${esc(main.name)}»</p>
+      <h2>${esc(fix.title)}</h2>
+      <ol>${fix.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+      <div class="ready"><p>${esc(fix.text)}</p><button class="btn ghost small" data-copy="${esc(fix.text)}">Скопировать текст</button></div>
+      <p class="tip"><b>Через неделю проверьте:</b> ${esc(fix.metric)}. Запишите цифру сегодня, чтобы было с чем сравнить.</p>
+      ${forQuestion(fix.id, 1).map(k => `<p class="eyebrow">Почему это работает</p>${bestCard(k, true)}`).join('')}
+    </div>`;
+  return `
+    <div class="card focus" id="tomorrow">
+      <p class="eyebrow">Действие на завтра</p>
+      <h2>${d.knownStages ? 'Слабых мест по ответам не видно — проверьте их цифрами' : 'Сначала узнайте свои цифры: без них любой совет — гадание'}</h2>
+      <ol>
+        <li>В течение недели отмечайте каждое новое сообщение и звонок: когда пришёл и когда ответили.</li>
+        <li>Посчитайте за неделю визиты, новых клиентов и средний чек — из кассы или журнала записи.</li>
+        <li>Откройте свою карточку на картах: рейтинг, сколько отзывов за 3 месяца и на сколько вы ответили.</li>
+      </ol>
+      <p class="tip"><b>Через неделю проверьте:</b> сколько сообщений ждали ответа дольше часа. Потом пройдите проверку ещё раз уже с цифрами.</p>
+    </div>`;
+}
+
+function viewStageRow(s, d, niche) {
+  const qs = QUESTIONS.filter(q => q.stage === s.id).map(q => questionFor(q, niche.id));
+  const ids = [...new Set(qs.flatMap(q => q.sources || []))];
+  const money = s.scenario
+    ? `<p><b>Сценарий, если подтянуть только этот этап: ≈ ${fmtRub(s.scenario.value)} выручки в год.</b> Как посчитано: ${esc(s.scenario.formula)}. Это потенциальная выручка, не прибыль.</p>`
+    : s.missing.length ? `<p class="muted">В рублях не считаем, не хватает: ${esc(s.missing.join('; '))}.</p>`
+    : '<p class="muted">По вашим ответам здесь потерь не видно.</p>';
+  return `
+    <details class="stage ${scoreClass(s.score)}">
+      <summary><span class="s-name">${esc(s.name)}</span><span class="s-bar" aria-hidden="true"><i style="width:${s.score ?? 0}%"></i></span><span class="s-score">${s.score ?? '—'}</span><span class="s-money">${s.score === null ? 'нет данных' : s.scenario ? '≈ ' + fmtRub(s.scenario.value) : s.missing.length ? 'без рублей' : 'без потерь'}</span></summary>
+      <div class="s-body">
+        <p>${esc(s.short)}.</p>
+        ${money}
+        ${qs.map(q => {
+          const opt = d.picked[q.id];
+          const best = opt.leak > 0 ? forQuestion(q.id, 2) : [];
+          return `<p class="ans"><span>${esc(q.text)}</span> <b>${esc(opt.unknown ? 'не знаю' : opt.label)}</b>${opt.leak > 0 ? `<br><i>Почему это важно: ${esc(q.why)}</i><br><i class="basis">${esc(q.basis)}</i>` : ''}</p>
+          ${best.length ? `<div class="bests"><p class="eyebrow">Как это делают лучшие</p>${best.map(k => bestCard(k)).join('')}</div>` : ''}`;
+        }).join('')}
+        ${evidence(ids)}
+      </div>
+    </details>`;
 }
 
 function viewReport() {
-  const { niche, clients, check, rv, d, accuracy } = compute();
-  const main = d.top[0];
-  const biz = state.business || 'ваш бизнес';
-  // Советуем только то, где ответ показал проблему: не предлагаем онлайн-запись тем, у кого она есть.
-  const fixesFor = st => {
-    const all = pickFixes(st.id, d.picked, niche, state.business);
-    const needed = all.filter(f => (d.picked[f.id]?.leak || 0) > 0);
-    return (needed.length ? needed : all.slice(0, 1)).slice(0, 2);
-  };
-  const stageSources = id => [...new Set(QUESTIONS.filter(q => q.stage === id).flatMap(q => q.sources || []))];
-
+  const { niche, rv, d } = compute();
+  const biz = state.business || 'Ваш бизнес';
+  const main = d.main;
+  const unknownCount = Object.values(d.picked).filter(o => o.unknown).length;
   return `
   <section class="report">
     <div class="r-head">
-      <p class="eyebrow">Экспресс-диагностика · ${esc(niche.name)}</p>
-      <h1>${esc(biz[0].toUpperCase() + biz.slice(1))}: путь клиента на <span class="idx ${scoreClass(d.index)}">${d.index}</span> из 100</h1>
-      <div class="kpis">
-        <div class="kpi"><span class="kpi-v">${d.total ? `${fmtRub(d.realistic[0])} – ${fmtRub(d.realistic[1])}` : '—'}</span><span class="kpi-l">реально вернуть за год, если внедрить исправления</span></div>
-        <div class="kpi"><span class="kpi-v">${fmtRub(d.total)}</span><span class="kpi-l">разрыв с лучшей практикой в год, ${revShare(d.total, clients, check)} вашей выручки</span></div>
-      </div>
-      <p class="muted small">Главная точка потерь: <b>${main ? esc(main.name) : 'нет'}</b>. Полнота данных ${accuracy}%${accuracyNote(rv)}. Считали от ${clients.toLocaleString('ru-RU')} визитов в месяц и чека ${check.toLocaleString('ru-RU')} ₽${state.clients && state.check ? '' : ' (часть цифр типичная для сферы, вы ответили «не знаю»)'}.</p>
-      <p class="muted small">Это оценка порядка величин для выбора приоритетов, а не бухгалтерский расчёт. Разрыв — сколько вы недополучаете против лучшей практики. Целиком его не закрывает никто, поэтому реалистичная цель — ${REALISTIC[0] * 100}–${REALISTIC[1] * 100}% разрыва за год (наше допущение).</p>
+      <p class="eyebrow">Самопроверка · ${esc(niche.name)}${state.demo ? ' · <b>пример: салон и цифры выдуманы</b>' : ''}</p>
+      <h1>${esc(biz)}: ${d.index !== null ? `путь клиента на <span class="idx ${scoreClass(d.index)}">${d.index}</span> из 100` : 'индекс не посчитан, мало ответов'}</h1>
+      <p class="muted small">Индекс — среднее по этапам, где есть ответы (${d.knownStages} из 6). Это не оценка выручки, а то, насколько ваши ответы близки к лучшей практике.${unknownCount ? ` Ответов «не знаю»: ${unknownCount}.` : ''}${main ? ` Самый слабый этап: <b>${esc(main.name)}</b>.` : ''}</p>
     </div>
+
+    ${viewTomorrow(d, niche)}
 
     <div class="card">
       <h2>Карта пути клиента</h2>
       ${journeySvg(d.stages)}
-      <div class="stages">
-        ${d.stages.map(s => `
-        <details class="stage ${scoreClass(s.score)}">
-          <summary><span class="s-name">${esc(s.name)}</span><span class="s-bar" aria-hidden="true"><i style="width:${s.score}%"></i></span><span class="s-score">${s.score}</span><span class="s-money">${s.money ? 'разрыв ' + fmtRub(s.money) : 'без потерь'}</span></summary>
-          <div class="s-body">
-            <p>${esc(s.short)}. ${s.money ? 'Как посчитано: ' + esc(s.formula) + ' ≈ ' + fmtRub(s.money) + ' в год.' : 'По вашим ответам здесь всё хорошо.'}</p>
-            ${QUESTIONS.filter(q => q.stage === s.id).map(q => questionFor(q, niche.id)).map(q => `<p class="ans"><span>${esc(q.text)}</span> <b>${esc(d.picked[q.id].label)}</b>${d.picked[q.id].leak > 0 ? `<br><i>Почему это важно: ${esc(q.why)}</i>` : ''}</p>`).join('')}
-            ${srcLinks(stageSources(s.id))}
-          </div>
-        </details>`).join('')}
-      </div>
+      <p class="muted small">Рубли у этапов — отдельные сценарии «что если подтянуть только его». <b>Они не складываются</b>: этапы касаются одних и тех же людей. Это потенциальная выручка, не прибыль. Коэффициенты — допущения, опирающиеся на исследования; что именно там измерено, написано у каждого этапа.</p>
+      <div class="stages">${d.stages.map(s => viewStageRow(s, d, niche)).join('')}</div>
     </div>
 
     ${rv && rv.count ? viewReviewInsights(rv) : ''}
 
     <div class="card ai" id="ai">${viewAi()}</div>
 
-    ${main ? `
-    <div class="card focus">
-      <p class="eyebrow">Начните отсюда</p>
-      <h2>${esc(main.name)}: разрыв ${fmtRub(main.money)} в год</h2>
-      ${fixesFor(main).map(fixCard).join('')}
-    </div>` : ''}
-
-    ${d.top.slice(1).map(s => `
+    ${d.weak.slice(1, 3).map(s => fixesFor(s, d, niche)[0]).filter(Boolean).length ? `
     <div class="card">
-      <p class="eyebrow">Дальше</p>
-      <h2>${esc(s.name)}: разрыв ${fmtRub(s.money)} в год</h2>
-      ${fixesFor(s).slice(0, 1).map(fixCard).join('')}
-    </div>`).join('')}
-
-    ${main ? `
-    <div class="card tools">
-      <h2>Чтобы закрыть «${esc(main.name)}» системно, а не разово</h2>
-      <p class="muted">Инструменты студии «Бизнес пА-новому» для этого этапа (описания с сайта студии):</p>
-      <ul>${(STUDIO_TOOLS[main.id] || []).map(t => `<li><b>${esc(t.name)}</b> — ${esc(t.what)}</li>`).join('')}</ul>
+      <p class="eyebrow">Когда закроете первое</p>
+      ${d.weak.slice(1, 3).map(s => { const f = fixesFor(s, d, niche)[0]; return f ? `<h2>${esc(s.name)}</h2>${fixCard(f)}` : ''; }).join('')}
     </div>` : ''}
 
-    <div class="card cta" id="lead">
-      ${state.lead ? viewLeadDone() : viewLeadForm(main)}
+    <div class="card tools">
+      <h2>Что дальше со студией</h2>
+      <p class="muted">Эта проверка — короткая самодиагностика по вашим ответам. Студия «Бизнес пА-новому» проводит полный «Анализ клиентского пути»: смотрит на ваш бизнес глазами клиента, а не по анкете.${main ? ` Для этапа «${esc(main.name)}» у студии есть инструменты:` : ''}</p>
+      ${main ? `<ul>${(STUDIO_TOOLS[main.id] || []).map(t => `<li><b>${esc(t.name)}</b> — ${esc(t.what)}</li>`).join('')}</ul>` : ''}
     </div>
+
+    <div class="card cta" id="lead">${viewLead(main)}</div>
 
     <div class="card share">
       <h2>Знаете владельца, которому это пригодится?</h2>
-      <p class="muted">Перешлите ссылку: диагностика бесплатная, без регистрации, ответы не уходят никуда.</p>
+      <p class="muted">Кнопка отправляет только ссылку на проверку: без ваших ответов и цифр.</p>
       <div class="row wrap">
-        <button class="btn primary" data-act="share">Переслать коллеге</button>
-        <button class="btn ghost" data-act="card">Скачать карточку результата</button>
-        <button class="btn ghost" data-act="copy-report">Скопировать отчёт текстом</button>
+        <button class="btn primary" data-act="share">Переслать ссылку</button>
+        <button class="btn ghost" data-act="copy-report">Скопировать отчёт себе</button>
       </div>
+      <p class="muted small">Хотите показать свой результат? <button class="linkish" data-act="card">Скачать карточку с баллами этапов</button> — на ней баллы, без рублей и названия.</p>
     </div>
 
     <div class="card sources">
       <h2>Откуда цифры</h2>
-      <p class="muted small">Коэффициенты взяты по нижней границе исследований, чтобы не преувеличивать потери. Часть исследований зарубежные, где есть российские данные, опираемся на них. Где цифры нет в исследованиях, это наше допущение, и оно помечено в пояснении к вопросу. Частота визитов по нишам и доля новых клиентов тоже допущения: открытых российских данных нет, точнее посчитает ваша CRM.</p>
+      <p class="muted small">Исследования ниже показывают, в какую сторону работает каждый этап. Почти все они сделаны в других нишах или странах, поэтому коэффициенты этапов — наши допущения по нижней границе, а не доказанный процент потерь для вашего бизнеса. Точнее посчитает ваша CRM.</p>
       <ol>${Object.values(SOURCES).map(s => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>${s.note ? ` — ${esc(s.note)}` : ''}</li>`).join('')}</ol>
     </div>
   </section>`;
 }
 
-function revShare(total, clients, check) {
-  const p = total / (clients * check * 12) * 100;
-  return p < 1 ? 'меньше 1%' : `≈${Math.round(p)}%`;
-}
-
-function accuracyNote(rv) {
-  const miss = [];
-  if (!state.clients || !state.check) miss.push('нет точных визитов или чека');
-  if (Object.keys(state.answers).length < QUESTIONS.length || QUESTIONS.some(q => q.options[state.answers[q.id]]?.unknown)) miss.push('есть «не знаю»');
-  if (!rv || rv.count < 5) miss.push('нет отзывов');
-  return miss.length ? `: ${miss.join(', ')}` : ': ответы, цифры и отзывы учтены';
-}
-
 function viewReviewInsights(rv) {
   usedQuotes.clear();
   const quote = q => q ? `<blockquote>«${esc(q)}»</blockquote>` : '';
+  const how = rv.source === 'ai' ? 'Каждый отзыв разметила нейросеть.'
+    : state.rvAi?.failed ? 'Нейросеть не ответила, поэтому это черновая разметка по ключевым словам: она может ошибаться.'
+    : 'Это черновая разметка по ключевым словам без нейросети: она может ошибаться.';
   return `
   <div class="card">
     <h2>Что говорят клиенты</h2>
-    <p class="muted">Разобрали ${rv.count} отзывов: ${rv.positive} тёплых, ${rv.negative} с претензией. ${rv.source === 'ai' ? 'Каждый отзыв разметила нейросеть, частые жалобы учтены в потерях этапов.' : 'Это черновая разметка по ключевым словам без нейросети: она может ошибаться, поэтому на рубли не влияет.'}</p>
+    <p class="muted">Разобрали ${plural(rv.count, 'отзыв', 'отзыва', 'отзывов')}: тёплых ${rv.positive}, с претензией ${rv.negative}. ${how} На баллы и рубли отзывы не влияют.</p>
     <div class="two">
-      <div><h3>Хвалят</h3>${rv.praises.length ? rv.praises.map(t => `<div class="topic"><b>${esc(t.name)}</b> <span class="muted">${plural(t.pos)}</span>${quote(pickQuote(t.quotes.pos))}</div>`).join('') : '<p class="muted">Явных тем похвалы не нашли.</p>'}</div>
-      <div><h3>Жалуются</h3>${rv.complaints.length ? rv.complaints.map(t => `<div class="topic neg"><b>${esc(t.name)}</b> <span class="muted">${plural(t.neg)} · этап «${esc(STAGES.find(s => s.id === t.stage).name)}»</span>${quote(pickQuote(t.quotes.neg))}</div>`).join('') : '<p class="muted">Жалоб почти нет, отлично.</p>'}</div>
+      <div><h3>Хвалят</h3>${rv.praises.length ? rv.praises.map(t => `<div class="topic"><b>${esc(t.name)}</b> <span class="muted">${plural(t.pos, 'отзыв', 'отзыва', 'отзывов')}</span>${quote(pickQuote(t.quotes.pos))}</div>`).join('') : '<p class="muted">Явных тем похвалы не нашли.</p>'}</div>
+      <div><h3>Жалуются</h3>${rv.complaints.length ? rv.complaints.map(t => `<div class="topic neg"><b>${esc(t.name)}</b> <span class="muted">${plural(t.neg, 'отзыв', 'отзыва', 'отзывов')} · этап «${esc(STAGES.find(s => s.id === t.stage).name)}»</span>${quote(pickQuote(t.quotes.neg))}</div>`).join('') : '<p class="muted">Жалоб почти нет.</p>'}</div>
     </div>
-    ${rv.praises[0] ? `<p class="tip">Используйте сильную сторону: «${esc(rv.praises[0].name.toLowerCase())}» — то, за что вас выбирают. Вынесите это в первую строку описания карточки и в ответы на отзывы.</p>` : ''}
   </div>`;
+}
+
+// ---------- нейросеть ----------
+
+function aiPayload() {
+  const { niche, d } = compute();
+  const answers = QUESTIONS.map(base => {
+    const q = questionFor(base, niche.id), opt = d.picked[q.id];
+    return { id: q.id, stage: STAGES.find(s => s.id === q.stage).name, question: q.text, answer: opt.unknown ? 'не знаю' : opt.label };
+  });
+  const weak = QUESTIONS.filter(q => d.picked[q.id].leak > 0).map(q => q.id);
+  const principles = [...new Map(weak.flatMap(id => forQuestion(id, 3)).map(k => [k.id, { id: k.id, who: k.who, principle: k.principle, for: k.questions }])).values()].slice(0, 15);
+  return { mode: 'insights', niche: niche.name, answers, principles, reviews: anonReviews().slice(0, 30) };
 }
 
 function viewAi() {
   const a = state.ai;
-  if (a?.ok) return `
-    <p class="eyebrow">Разбор нейросети по вашим ответам${state.reviews ? ' и отзывам' : ''}</p>
-    <h2>Что видно со стороны</h2>
-    <ol class="ai-list">${a.insights.map(i => `<li>${esc(i)}</li>`).join('')}</ol>
-    ${a.first_step ? `<p class="tip"><b>Первый шаг завтра:</b> ${esc(a.first_step)}</p>` : ''}
-    ${a.reply ? `<div class="ready"><p class="muted small">Ответ на самый тяжёлый отзыв</p><p>${esc(a.reply)}</p><button class="btn ghost small" data-copy="${esc(a.reply)}">Скопировать ответ</button></div>` : ''}`;
+  if (a?.ok) return viewAiResult(a);
+  const p = aiPayload();
   return `
-    <p class="eyebrow">Нейросеть</p>
-    <h2>Личный разбор от ИИ</h2>
-    <p class="muted">Нейросеть прочитает ваши ответы${state.reviews ? ' и отзывы' : ''}, напишет 3 вывода про ваш бизнес, первый шаг на завтра и ответ на самый тяжёлый отзыв. Имя и контакты ей не передаются.</p>
-    <button class="btn primary" data-act="ai" ${a?.loading ? 'disabled' : ''}>${a?.loading ? 'Нейросеть думает, до 30 секунд…' : 'Получить разбор'}</button>
+    <p class="eyebrow">Нейросеть, по желанию</p>
+    <h2>Второе мнение от ИИ</h2>
+    <p class="muted">Нейросеть посмотрит ваши ответы${p.reviews.length ? ' и отзывы' : ''} и отдельно покажет: факты из анкеты, цитаты из отзывов и гипотезы. Её ответ проверяет код: выводы без ссылки на ваш ответ, выдуманные цитаты, обещания денег и выдуманные бонусы в ответе клиенту отбрасываются.</p>
+    <p class="small">Уйдёт: сфера, 12 вопросов с вашими ответами, принципы из базы «Как это делают лучшие»${p.reviews.length ? `, ${plural(p.reviews.length, 'отзыв', 'отзыва', 'отзывов')} без имён и контактов` : ''}. Не уйдёт: название бизнеса, цифры визитов и чека, ваши контакты.</p>
+    <details class="mgr"><summary>Показать, что именно отправится</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>
+    <button class="btn primary" data-act="ai" ${a?.loading ? 'disabled' : ''}>${a?.loading ? 'Нейросеть думает, до 30 секунд…' : 'Отправить и получить разбор'}</button>
     ${a?.error ? `<p class="muted small" role="alert">${esc(a.error)}</p>` : ''}`;
 }
 
+function viewAiResult(a) {
+  const { d } = compute();
+  const label = id => { const q = QUESTIONS.map(x => questionFor(x, state.niche)).find(x => x.id === id); return q ? `${q.text} — ${d.picked[id].unknown ? 'не знаю' : d.picked[id].label}` : id; };
+  const flags = a.flags?.length ? `<details class="mgr"><summary>Что отфильтровала проверка (${a.flags.length})</summary><ul>${a.flags.map(f => `<li>${esc(f)}</li>`).join('')}</ul></details>` : '';
+  if (!a.verified) return `
+    <p class="eyebrow">Нейросеть</p>
+    <h2>Ответ нейросети не прошёл проверку</h2>
+    <p class="muted">Её выводы не опирались на ваши ответы анкеты, поэтому мы их не показываем. Ориентируйтесь на действие на завтра в начале отчёта — оно посчитано по вашим ответам.</p>
+    ${a.reply ? `<div class="ready"><p class="muted small">Безопасный шаблон ответа на тяжёлый отзыв</p><p>${esc(a.reply)}</p><button class="btn ghost small" data-copy="${esc(a.reply)}">Скопировать</button></div>` : ''}
+    ${flags}`;
+  return `
+    <p class="eyebrow">Нейросеть · ответ проверен</p>
+    <h2>Второе мнение от ИИ</h2>
+    <h3>Факты из ваших ответов</h3>
+    <ul class="ai-list">${a.facts.map(f => `<li>${esc(f.text)}<br><i class="muted small">Опирается на ответ: ${esc(label(f.ref))}${f.principle && byId(f.principle) ? ` · принцип: ${esc(byId(f.principle).who)} — ${esc(byId(f.principle).principle)}` : ''}</i></li>`).join('')}</ul>
+    ${a.quotes.length ? `<h3>Цитаты из отзывов</h3>${a.quotes.map(q => `<blockquote>«${esc(q.text)}»</blockquote>${q.note ? `<p class="muted small">${esc(q.note)}</p>` : ''}`).join('')}` : ''}
+    ${a.hypotheses.length ? `<h3>Гипотезы — проверьте сами</h3><ul class="ai-list">${a.hypotheses.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}
+    ${a.first_step ? `<p class="tip"><b>Шаг, который предлагает ИИ:</b> ${esc(a.first_step)}</p>` : ''}
+    ${a.reply ? `<div class="ready"><p class="muted small">${a.replySafe ? 'Ответ нейросети обещал лишнее, поэтому показываем безопасный шаблон ответа на тяжёлый отзыв' : 'Черновик ответа на самый тяжёлый отзыв — поправьте под себя'}</p><p>${esc(a.reply)}</p><button class="btn ghost small" data-copy="${esc(a.reply)}">Скопировать</button></div>` : ''}
+    ${flags}`;
+}
+
 async function runAi() {
+  const payload = aiPayload();
   state.ai = { loading: true }; renderAi();
   try {
-    const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ summary: summaryText(), reviews: state.reviews || '' }) });
+    const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const j = await r.json().catch(() => ({}));
     if (r.ok && j.ok) state.ai = j;
-    else state.ai = { error: r.status === 503 || r.status === 404 ? 'ИИ-разбор ещё не подключён на этом сайте. Остальной отчёт посчитан по правилам и исследованиям из списка ниже.' : (j.error || 'Нейросеть не ответила, попробуйте ещё раз.') };
+    else state.ai = { error: r.status === 503 || r.status === 404 ? 'ИИ на этом сайте не подключён. Отчёт выше построен без него.' : (j.error || 'Нейросеть не ответила, попробуйте ещё раз.') };
   } catch { state.ai = { error: 'Нет связи с сервером, попробуйте ещё раз.' }; }
   save(); renderAi();
 }
@@ -361,83 +422,104 @@ function fixCard(f) {
     <h3>${esc(f.title)}</h3>
     <ol>${f.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
     <div class="ready"><p>${esc(f.text)}</p><button class="btn ghost small" data-copy="${esc(f.text)}">Скопировать текст</button></div>
+    <p class="muted small">Через неделю проверьте: ${esc(f.metric)}.</p>
   </div>`;
 }
 
-function viewLeadForm(main) {
-  return `
-  <h2>Разобрать ваш бизнес лично</h2>
-  <p class="muted">Эксперт студии посмотрит этот разбор и в Telegram подскажет, какой шаг даст результат первым${main ? `, начиная с этапа «${esc(main.name)}»` : ''}. Бесплатно, без обязательств.</p>
+// ---------- заявка ----------
+
+async function fetchLeadMode() {
+  try {
+    const r = await fetch('/api/lead', { method: 'GET' });
+    const j = await r.json().catch(() => ({}));
+    leadMode = r.ok && ['demo', 'live'].includes(j.mode) ? j.mode : 'unavailable';
+  } catch { leadMode = 'unavailable'; }
+  const el = document.getElementById('lead');
+  if (el) el.innerHTML = viewLead(compute().d.main);
+}
+
+function mgrPreview() {
+  return `<details class="mgr" ${state.showMgr ? 'open' : ''}><summary data-act="toggle-mgr">Посмотреть, что получит менеджер</summary><pre>${esc(leadText('[ваше имя]', '[ваш Telegram или телефон]'))}</pre></details>`;
+}
+
+function viewLead(main) {
+  const intro = `<h2>Разобрать ваш бизнес лично</h2>
+    <p class="muted">Эксперт студии посмотрит этот разбор и в Telegram подскажет, с чего начать${main ? `, начиная с этапа «${esc(main.name)}»` : ''}. Бесплатно, без обязательств.</p>`;
+  if (state.lead?.confirmed) return `
+    <h2>Заявка принята</h2>
+    <p class="muted">CRM студии подтвердила приём${state.lead.id ? ` (номер ${esc(state.lead.id)})` : ''}. Эксперт напишет вам в Telegram.</p>
+    ${CONFIG.telegram ? `<a class="btn primary" href="https://t.me/${esc(CONFIG.telegram)}" target="_blank" rel="noopener">Написать первым в Telegram</a>` : ''}`;
+  if (leadMode === null) return `${intro}<p class="muted small">Проверяем, принимает ли сайт заявки…</p>`;
+  if (leadMode === 'demo') return `${intro}
+    <p class="tip"><b>Демо-режим: заявка не отправляется.</b> Этот сайт — прототип, приём заявок к CRM студии ещё не подключён, поэтому контакты мы не спрашиваем. Ниже то, что увидел бы менеджер.</p>
+    ${mgrPreview()}`;
+  if (leadMode === 'unavailable') return `${intro}
+    <p class="tip" role="alert"><b>Сервер заявок сейчас недоступен.</b> Заявку отправить нельзя, попробуйте позже.</p>
+    ${mgrPreview()}`;
+  return `${intro}
   <form id="lead-form" novalidate>
     <label class="field"><span>Как к вам обращаться?</span><input name="name" required maxlength="60" autocomplete="name"></label>
     <label class="field"><span>Telegram или телефон</span><input name="contact" required maxlength="60" placeholder="@username или +7…" autocomplete="tel"></label>
     <label class="check"><input type="checkbox" name="consent" required> <span>Согласен на обработку персональных данных для обратной связи</span></label>
     <button class="btn primary big" type="submit">Отправить разбор эксперту</button>
     <p class="muted small" id="lead-err" role="alert"></p>
-  </form>`;
+  </form>
+  ${mgrPreview()}`;
 }
 
-function viewLeadDone() {
-  const l = state.lead;
-  return `
-  <h2>Готово, разбор у эксперта</h2>
-  <p class="muted">${l.demo ? 'Сейчас включён демо-режим: заявка сформирована, но никуда не отправлена. Ниже то, что увидит менеджер в Telegram или CRM.' : 'Эксперт напишет вам в Telegram. Чтобы не ждать, напишите первым, разбор уже у него.'}</p>
-  ${CONFIG.telegram ? `<a class="btn primary" href="https://t.me/${esc(CONFIG.telegram)}" target="_blank" rel="noopener">Написать в Telegram</a>` : ''}
-  <details class="mgr" ${l.demo ? 'open' : ''}><summary>Что получает менеджер</summary><pre>${esc(l.text)}</pre></details>`;
-}
+// ---------- тексты заявки и отчёта ----------
 
-// ---------- текст заявки и отчёта ----------
+function stageLine(s) {
+  return `· ${s.name}: ${s.score ?? 'нет данных'}${s.scenario ? ` · сценарий ≈ ${fmtRub(s.scenario.value)} в год` : ''}`;
+}
 
 function leadText(name, contact) {
-  const { niche, clients, check, rv, d, accuracy } = compute();
+  const { niche, rv, d } = compute();
+  const qs = QUESTIONS.map(q => questionFor(q, niche.id));
   const lines = [
-    `Новая заявка с экспресс-диагностики`,
+    `Заявка с самопроверки «Путь клиента»`,
     `${name}, ${contact}`,
     `Бизнес: ${state.business || 'не указан'} · ${niche.name}`,
-    `Визитов в месяц: ${clients} · чек: ${check} ₽${state.clients && state.check ? '' : ' (часть по умолчанию)'}`,
-    `Индекс пути: ${d.index}/100 · разрыв ≈ ${fmtRub(d.total)} в год (${revShare(d.total, clients, check)} выручки), реально вернуть ${fmtRub(d.realistic[0])}–${fmtRub(d.realistic[1])} · полнота данных ${accuracy}%`,
+    `Визитов в месяц: ${state.visits || 'не знает'} · новых: ${state.newClients || 'не знает'} · чек: ${state.check ? state.check + ' ₽' : 'не знает'}`,
+    `Индекс: ${d.index ?? 'не посчитан'} (по ${d.knownStages} из 6 этапов)`,
     ``,
-    `Этапы (балл, потери в год):`,
-    ...d.stages.map(s => `· ${s.name}: ${s.score} · ${s.money ? fmtRub(s.money) : 'ок'}`),
+    `Этапы (балл, сценарий выручки; сценарии не складываются):`,
+    ...d.stages.map(stageLine),
     ``,
     `Слабые ответы:`,
-    ...QUESTIONS.filter(q => d.picked[q.id].leak > 0).map(q => `· [${STAGES.find(s => s.id === q.stage).name}] ${q.text} — ${d.picked[q.id].label}`),
+    ...qs.filter(q => d.picked[q.id].leak > 0).map(q => `· [${STAGES.find(s => s.id === q.stage).name}] ${q.text} — ${d.picked[q.id].label}`),
+    `Не знает: ${qs.filter(q => d.picked[q.id].unknown).map(q => q.text).join('; ') || 'нет'}`,
   ];
-  if (rv && rv.count) {
-    lines.push('', `Отзывы: ${rv.count} шт., жалобы: ${rv.complaints.map(t => `${t.name} (${t.neg})`).join(', ') || 'нет'}`);
-  }
-  if (d.top[0]) lines.push('', `Что предложить первым: ${(STUDIO_TOOLS[d.top[0].id] || []).map(t => t.name).join(' или ')}`);
+  if (rv && rv.count) lines.push('', `Отзывы: ${rv.count} шт., жалобы: ${rv.complaints.map(t => `${t.name} (${t.neg})`).join(', ') || 'нет'}`);
+  if (d.main) lines.push('', `Самый слабый этап: ${d.main.name}. Что предложить: ${(STUDIO_TOOLS[d.main.id] || []).map(t => t.name).join(' или ')}`);
   return lines.join('\n');
-}
-
-function summaryText() {
-  return leadText('', '').split('\n').filter((l, i) => i !== 1).join('\n');
 }
 
 function reportText() {
   const { d } = compute();
-  return [`Мой путь клиента: ${d.index}/100, потери ≈ ${fmtRub(d.total)} в год.`, ...d.stages.map(s => `${s.name}: ${s.score}/100${s.money ? ', −' + fmtRub(s.money) : ''}`), '', `Проверить свой бизнес: ${location.origin}${location.pathname}`].join('\n');
+  return [`Мой путь клиента: ${d.index ?? '—'}/100.`, ...d.stages.map(stageLine), 'Сценарии этапов не складываются, это потенциальная выручка, не прибыль.', '', `Проверить свой бизнес: ${location.origin}${location.pathname}`].join('\n');
 }
 
-// ---------- карточка для пересылки ----------
+// ---------- карточка (добровольно, только баллы) ----------
 
 function drawCard() {
   const { d } = compute();
   const c = document.createElement('canvas'); c.width = 1080; c.height = 1080;
   const g = c.getContext('2d');
   g.fillStyle = '#15100d'; g.fillRect(0, 0, 1080, 1080);
-  g.fillStyle = '#ff8a2a'; g.font = '600 34px Manrope, sans-serif'; g.fillText('ПУТЬ КЛИЕНТА · ЭКСПРЕСС-ДИАГНОСТИКА', 80, 120);
+  g.fillStyle = '#ff8a2a'; g.font = '600 34px Manrope, sans-serif'; g.fillText('ПУТЬ КЛИЕНТА · САМОПРОВЕРКА', 80, 120);
   g.fillStyle = '#f3ece4'; g.font = '600 92px "Cormorant Garamond", serif';
-  g.fillText('Мой бизнес теряет', 80, 260); g.fillText('клиентов здесь:', 80, 360);
+  g.fillText('Где мой бизнес', 80, 260); g.fillText('теряет клиентов:', 80, 360);
   d.stages.forEach((s, i) => {
     const y = 460 + i * 80;
     g.fillStyle = '#b5a798'; g.font = '500 34px Manrope, sans-serif'; g.fillText(s.name, 80, y + 30);
     g.fillStyle = '#2a211b'; g.fillRect(470, y, 420, 36);
-    g.fillStyle = s.score >= 75 ? '#9fb98a' : s.score >= 45 ? '#d9b27c' : '#ff8a2a';
-    g.fillRect(470, y, 420 * s.score / 100, 36);
-    g.fillStyle = '#f3ece4'; g.fillText(String(s.score), 920, y + 30);
+    const v = s.score ?? 0;
+    g.fillStyle = v >= 75 ? '#9fb98a' : v >= 45 ? '#d9b27c' : '#ff8a2a';
+    g.fillRect(470, y, 420 * v / 100, 36);
+    g.fillStyle = '#f3ece4'; g.fillText(s.score === null ? '—' : String(s.score), 920, y + 30);
   });
-  g.fillStyle = '#f3ece4'; g.font = '600 40px Manrope, sans-serif'; g.fillText(`Индекс ${d.index}/100 · проверь свой за 3 минуты`, 80, 1000);
+  g.fillStyle = '#f3ece4'; g.font = '600 40px Manrope, sans-serif'; g.fillText(`Индекс ${d.index ?? '—'}/100 · проверь свой за 3 минуты`, 80, 1000);
   const a = document.createElement('a'); a.download = 'put-klienta.png'; a.href = c.toDataURL('image/png'); a.click();
 }
 
@@ -448,13 +530,14 @@ function render() {
   const views = { start: viewStart, profile: viewProfile, stage: viewStage, reviews: viewReviews, analyzing: viewAnalyzing, report: viewReport };
   app.innerHTML = (views[state.step] || viewStart)();
   if (state.step === 'reviews') updateCount();
+  if (state.step === 'report' && leadMode === null) fetchLeadMode();
 }
 
 function updateCount() {
   const el = document.getElementById('rv-count');
   const ta = document.getElementById('reviews');
   if (!el || !ta) return;
-  const n = ta.value.trim() ? analyzeReviews(ta.value).count : 0;
+  const n = ta.value.trim() ? splitReviews(ta.value).length : 0;
   el.textContent = n ? `Нашли отзывов: ${n}` : '';
 }
 
@@ -464,12 +547,13 @@ document.addEventListener('input', e => {
 });
 
 document.addEventListener('click', async e => {
-  const b = e.target.closest('button, a[data-go]');
+  const b = e.target.closest('button, a[data-go], summary[data-act]');
   if (!b) return;
   if (b.dataset.go) { e.preventDefault(); if (b.dataset.go === 'start') { Object.assign(state, fresh()); } go('start'); return; }
   if (b.dataset.copy) return copy(b.dataset.copy);
   if (b.dataset.niche) { state.niche = b.dataset.niche; save(); render(); return; }
-  if (b.dataset.clients !== undefined) { state.clients = +b.dataset.clients; save(); render(); return; }
+  if (b.dataset.visits !== undefined) { state.visits = +b.dataset.visits; save(); render(); return; }
+  if (b.dataset.new !== undefined) { state.newClients = +b.dataset.new; save(); render(); return; }
   if (b.dataset.check !== undefined) { state.check = +b.dataset.check; save(); render(); return; }
   if (b.dataset.q) {
     state.answers[b.dataset.q] = +b.dataset.i; save(); render();
@@ -478,15 +562,17 @@ document.addEventListener('click', async e => {
     return;
   }
   switch (b.dataset.act) {
-    case 'begin': return go('profile');
+    case 'begin': Object.assign(state, fresh()); return go('profile');
     case 'demo': return demo();
     case 'profile-next': state.stageIdx = 0; return go('stage');
     case 'stage-back': if (state.stageIdx === 0) return go('profile'); state.stageIdx--; return go('stage');
     case 'stage-next': if (state.stageIdx === 5) return go('reviews'); state.stageIdx++; return go('stage');
     case 'reviews-back': state.stageIdx = 5; return go('stage');
-    case 'reviews-skip': state.reviews = ''; state.ai = null; state.lead = null; return go('report');
-    case 'reviews-next': state.ai = null; state.lead = null; return analyzeAndReport();
+    case 'reviews-skip': state.reviews = ''; return analyzeAndReport(false);
+    case 'reviews-rules': return analyzeAndReport(false);
+    case 'reviews-ai': return analyzeAndReport(true);
     case 'reviews-demo': state.reviews = DEMO_REVIEWS; save(); render(); return;
+    case 'toggle-mgr': state.showMgr = !state.showMgr; save(); return;
     case 'share': return share();
     case 'card': return drawCard();
     case 'copy-report': return copy(reportText());
@@ -502,35 +588,38 @@ document.addEventListener('submit', async e => {
   const err = document.getElementById('lead-err');
   if (!name || !contact) { err.textContent = 'Заполните имя и контакт.'; return; }
   if (!f.get('consent')) { err.textContent = 'Нужно согласие на обработку данных.'; return; }
-  const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Отправляем…';
-  const text = leadText(name, contact);
-  let demoMode = true;
+  const btn = e.target.querySelector('button[type=submit]');
+  const reset = msg => { err.textContent = msg; btn.disabled = false; btn.textContent = 'Отправить разбор эксперту'; };
+  btn.disabled = true; btn.textContent = 'Отправляем…';
   try {
-    const r = await fetch('/api/lead', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, contact, text, index: compute().d.index }) });
+    const r = await fetch('/api/lead', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, contact, text: leadText(name, contact) }) });
     const j = await r.json().catch(() => ({}));
-    if (r.ok && j.ok) demoMode = !!j.demo;
-    else if (!r.ok && r.status !== 404) throw new Error(j.error || 'Ошибка отправки');
-  } catch (x) {
-    if (!/Failed to fetch|NetworkError|404/.test(String(x))) { err.textContent = 'Не получилось отправить. Попробуйте ещё раз.'; btn.disabled = false; btn.textContent = 'Отправить разбор эксперту'; return; }
+    if (r.ok && j.ok && j.confirmed) {
+      state.lead = { confirmed: true, id: j.id || null }; save();
+      document.getElementById('lead').innerHTML = viewLead(compute().d.main);
+      return;
+    }
+    if (j.mode === 'demo') { leadMode = 'demo'; document.getElementById('lead').innerHTML = viewLead(compute().d.main); return; }
+    reset(`Заявка не отправлена: ${j.error || 'сервер не подтвердил приём'}. Попробуйте ещё раз.`);
+  } catch {
+    reset('Заявка не отправлена: нет связи с сервером. Проверьте интернет и попробуйте ещё раз.');
   }
-  state.lead = { demo: demoMode, text }; save(); render();
-  document.getElementById('lead')?.scrollIntoView({ block: 'start' });
 });
 
 async function share() {
   const url = location.origin + location.pathname;
-  const text = 'Нашёл диагностику: за 3 минуты показывает, на каком этапе бизнес теряет клиентов и сколько это в рублях, с готовыми текстами. Бесплатно и без регистрации.';
+  const text = 'Короткая самопроверка для владельца бизнеса в сфере услуг: 12 вопросов о пути клиента, на выходе действие на завтра с готовым текстом. Бесплатно и без регистрации.';
   if (navigator.share) { try { await navigator.share({ title: 'Путь клиента', text, url }); return; } catch {} }
   copy(`${text}\n${url}`);
 }
 
 function demo() {
   Object.assign(state, fresh(), {
-    niche: 'beauty', business: 'Студия «Лён»', clients: 270, check: 2000,
+    demo: true, niche: 'beauty', business: 'Студия «Лён»', visits: 270, newClients: 50, check: 2000,
     answers: { rating: 1, replies: 1, speed: 2, booking: 0, upsell: 1, packs: 2, after: 2, lost: 2, ask: 1, friend: 2, signature: 1, complaint: 1 },
     reviews: DEMO_REVIEWS,
   });
-  analyzeAndReport();
+  analyzeAndReport(true);
 }
 
 render();
