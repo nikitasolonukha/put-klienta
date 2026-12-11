@@ -8,7 +8,8 @@
 //    этапы про визиты — от «визитов в месяц». Ценность клиента берём минимальную: один визит.
 // 4. Никаких значений по умолчанию: если владелец не знает цифры или ответил «не знаю»,
 //    рубли этапа не считаются, а показывается, чего не хватает.
-import { STAGES, QUESTIONS, NICHES, questionFor } from './data.js';
+import { STAGES, QUESTIONS, NICHES, questionFor, questionsFor } from './data.js';
+import { prioritize } from './priorities.js';
 
 export function nicheById(id) {
   return NICHES.find(n => n.id === id) || NICHES[NICHES.length - 1];
@@ -49,7 +50,8 @@ const pct = v => `${(v * 100).toLocaleString('ru-RU', { maximumFractionDigits: 1
 const num = v => (v < 10 ? v.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) : Math.round(v).toLocaleString('ru-RU'));
 const round = v => (v >= 100000 ? Math.round(v / 10000) * 10000 : Math.round(v / 1000) * 1000);
 
-// input: { niche, visits, newClients, check, answers } — визиты, новые и чек могут быть null («не знаю»).
+// input: { niche, visits, newClients, check, answers, reviews } — визиты, новые и чек могут быть null («не знаю»),
+// reviews — результат разбора отзывов или null.
 export function diagnose(input) {
   const nicheId = input.niche || 'other';
   const ans = stageAnswers(input.answers || {}, nicheId);
@@ -91,12 +93,16 @@ export function diagnose(input) {
 
   const known = stages.filter(s => s.score !== null);
   const index = known.length >= 3 ? Math.round(known.reduce((a, s) => a + s.score, 0) / known.length) : null;
-  // Главная точка — самый слабый по баллу этап из тех, где есть ответы. Рубли на выбор не влияют:
-  // они зависят от того, какие цифры владелец знает.
-  const weak = known.filter(s => s.score < 100).sort((a, b) => a.score - b.score);
+  // Что делать первым, решает не балл этапа, а прозрачное правило из priorities.js:
+  // важность ожидания для ниши → разрыв по ответам и отзывам → надёжность данных. Рубли на выбор не влияют.
+  const pr = prioritize({ niche: nicheId, answers: input.answers || {}, reviews: input.reviews || null });
+  // Главный этап есть, только если есть реальный разрыв: «не знаю» этап не назначает.
+  const top = pr.priorities.find(p => p.status === 'gap') || null;
+  const qStage = top ? questionsFor(nicheId).find(q => q.id === top.questions[0])?.stage : null;
+  const main = qStage ? stages.find(s => s.id === qStage) : null;
   // «Не знаю» — не слабый ответ, а отсутствие данных: потерь по нему не показываем и советов не даём.
   const picked = Object.fromEntries(Object.entries(ans).map(([id, a]) => [id, a.known ? a.opt : { label: 'не знаю', leak: 0, unknown: true }]));
-  return { stages, index, knownStages: known.length, main: weak[0] || null, weak, picked };
+  return { stages, index, knownStages: known.length, main, picked, priorities: pr };
 }
 
 export function fmtRub(v) {

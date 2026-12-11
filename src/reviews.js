@@ -104,5 +104,5 @@ export function aggregate(reviews, marks, source) {
     const max = STAGE_MAX_LEAK[c.stage];
     stageBoost[c.stage] = Math.min(max * 0.3, (stageBoost[c.stage] || 0) + share * max * 0.5);
   }
-  return { count: reviews.length, positive, negative, praises, complaints, stageBoost, source };
+  return { count: reviews.length, positive, negative, praises, complaints, topics, stageBoost, source };
 }

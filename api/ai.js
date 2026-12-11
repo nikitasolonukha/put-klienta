@@ -23,10 +23,12 @@ const SYSTEM = `Ты консультант по клиентскому серв
 - quotes: только дословные фрагменты из отзывов, без изменений. note — о чём эта цитата.
 - hypotheses: догадки, которые данные не доказывают. Не больше двух.
 - Не называй сумм денег, процентов и не обещай результат («закроет», «вернёт», «принесёт»).
-- first_step: одно конкретное действие на завтра, 1–2 предложения, без цифр выручки.
+- Порядок приоритетов уже выбран кодом по исследованиям и ответам. Ты его НЕ меняешь, не предлагаешь другой первый шаг и не добавляешь новых приоритетов.
+- explain: по одному короткому объяснению (1–2 предложения) на каждый данный приоритет, поле priority — id приоритета строго из списка: почему это важно именно этому бизнесу, со ссылкой на его ответы.
+- Не добавляй никаких чисел, которых нет во входных данных.
 - reply: ответ владельца на самый тяжёлый отзыв, 2–4 предложения. Не обещай бонусов, скидок, подарков, компенсаций и не утверждай, что бизнес уже что-то разобрал или сделал. Только благодарность, сожаление и приглашение обсудить лично. Если отзывов нет — пустая строка.
 Верни строго JSON:
-{"facts":[{"text":"...","ref":"id ответа","principle":"id принципа или пусто"}],"quotes":[{"text":"...","note":"..."}],"hypotheses":["..."],"first_step":"...","reply":"..."}`;
+{"facts":[{"text":"...","ref":"id ответа","principle":"id принципа или пусто"}],"quotes":[{"text":"...","note":"..."}],"hypotheses":["..."],"explain":[{"priority":"id приоритета","text":"..."}],"reply":"..."}`;
 
 const TOPIC_IDS = ['wait', 'contact', 'staff', 'master', 'price', 'clean', 'return', 'refer', 'complain'];
 const REVIEWS_SYSTEM = `Ты размечаешь отзывы клиентов о бизнесе в сфере услуг. Для каждого отзыва определи:
@@ -69,7 +71,7 @@ async function reviewsMode(body, res) {
 }
 
 async function insightsMode(body, res) {
-  const answers = (Array.isArray(body.answers) ? body.answers : []).slice(0, 20).map(a => ({
+  const answers = (Array.isArray(body.answers) ? body.answers : []).slice(0, 24).map(a => ({
     id: String(a?.id || '').slice(0, 20), stage: String(a?.stage || '').slice(0, 40),
     question: String(a?.question || '').slice(0, 200), answer: String(a?.answer || '').slice(0, 120),
   })).filter(a => a.id);
@@ -79,9 +81,12 @@ async function insightsMode(body, res) {
   const principles = (Array.isArray(body.principles) ? body.principles : []).slice(0, 15).map(p => ({
     id: String(p?.id || '').slice(0, 60), who: String(p?.who || '').slice(0, 100), principle: String(p?.principle || '').slice(0, 300),
   })).filter(p => p.id);
-  const user = `Сфера: ${niche || 'не указана'}\n\nОтветы анкеты:\n${answers.map(a => `[${a.id}] этап «${a.stage}»: ${a.question} — ${a.answer}`).join('\n')}\n\nПринципы из базы:\n${principles.length ? principles.map(p => `[${p.id}] ${p.who}: ${p.principle}`).join('\n') : 'нет'}\n\nОтзывы:\n${reviews.length ? reviews.map((t, i) => `${i + 1}. ${t}`).join('\n') : 'нет'}`;
+  const priorities = (Array.isArray(body.priorities) ? body.priorities : []).slice(0, 3).map(p => ({
+    id: String(p?.id || '').slice(0, 60), title: String(p?.title || '').slice(0, 120), status: p?.status === 'measure' ? 'measure' : 'gap', action: String(p?.action || '').slice(0, 400),
+  })).filter(p => p.id);
+  const user = `Сфера: ${niche || 'не указана'}\n\nПриоритеты (порядок выбран кодом, не меняй его):\n${priorities.length ? priorities.map((p, i) => `${i + 1}. [${p.id}] ${p.title}${p.status === 'measure' ? ' (данных нет, сначала измерить)' : ''}. Действие: ${p.action}`).join('\n') : 'нет'}\n\nОтветы анкеты:\n${answers.map(a => `[${a.id}] этап «${a.stage}»: ${a.question} — ${a.answer}`).join('\n')}\n\nПринципы из базы:\n${principles.length ? principles.map(p => `[${p.id}] ${p.who}: ${p.principle}`).join('\n') : 'нет'}\n\nОтзывы:\n${reviews.length ? reviews.map((t, i) => `${i + 1}. ${t}`).join('\n') : 'нет'}`;
   const data = await callModel(SYSTEM, user, process.env, 0.3);
-  const checked = guardAnswer(data, { answerIds: answers.map(a => a.id), reviews, principleIds: principles.map(p => p.id) });
+  const checked = guardAnswer(data, { answerIds: answers.map(a => a.id), reviews, principleIds: principles.map(p => p.id), priorityIds: priorities.map(p => p.id), inputText: user });
   return res.status(200).json({ ok: true, ...checked });
 }
 

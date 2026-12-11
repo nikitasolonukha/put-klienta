@@ -1,4 +1,4 @@
-import { STAGES, NICHES, QUESTIONS, CLIENT_RANGES, NEW_RANGES, CHECK_RANGES, STUDIO_TOOLS, questionFor, CHECK_LEGEND } from './src/data.js';
+import { STAGES, NICHES, QUESTIONS, CLIENT_RANGES, NEW_RANGES, CHECK_RANGES, STUDIO_TOOLS, questionFor, questionsFor, CHECK_LEGEND } from './src/data.js';
 import { diagnose, nicheById, fmtRub } from './src/score.js';
 import { analyzeReviews, splitReviews, aggregate } from './src/reviews.js';
 import { pickFixes } from './src/fixes.js';
@@ -7,6 +7,7 @@ import { DEMO_REVIEWS } from './src/demo.js';
 import { CONFIG } from './src/config.js';
 import { anonymize } from './src/privacy.js';
 import { forQuestion, byId, TYPE_LABEL } from './src/knowledge.js';
+import { KIND_LABEL } from './src/priorities.js';
 
 const app = document.getElementById('app');
 const KEY = 'put-klienta-v2';
@@ -108,7 +109,7 @@ function progress(idx) {
 
 function viewStage() {
   const stage = STAGES[state.stageIdx];
-  const qs = QUESTIONS.filter(q => q.stage === stage.id).map(q => questionFor(q, state.niche));
+  const qs = questionsFor(state.niche).filter(q => q.stage === stage.id);
   const done = qs.every(q => state.answers[q.id] !== undefined);
   return `
   <section class="card step">
@@ -200,7 +201,7 @@ function compute() {
     const list = splitReviews(state.reviews);
     rv = state.rvAi?.marks?.length === list.length ? aggregate(list, state.rvAi.marks, 'ai') : analyzeReviews(state.reviews);
   }
-  const d = diagnose({ niche: niche.id, visits: state.visits || null, newClients: state.newClients || null, check: state.check || null, answers });
+  const d = diagnose({ niche: niche.id, visits: state.visits || null, newClients: state.newClients || null, check: state.check || null, answers, reviews: rv });
   return { niche, rv, d };
 }
 
@@ -221,6 +222,7 @@ function evidence(ids = []) {
 function bestCard(k, compact = false) {
   return `<div class="best">
     <p class="best-h"><span class="best-type">${esc(TYPE_LABEL[k.type] || '')}</span> ${esc(k.who)}, ${esc(k.year)}</p>
+    ${k.fit === 'context' ? `<p class="ctx">Контекст из другой отрасли (${esc(k.industry)}): объясняет механизм, но не доказывает, что у вас будет так же.</p>` : k.industry ? `<p class="muted small">Где измерено: ${esc(k.industry)}</p>` : ''}
     <p><b>${esc(k.principle)}</b></p>
     ${compact ? '' : `<p class="muted small">Где и как проверено: ${esc(k.evidence)}</p>`}
     <p><i>Как делают лучшие:</i> ${esc(k.how_best_do_it)}</p>
@@ -229,28 +231,75 @@ function bestCard(k, compact = false) {
   </div>`;
 }
 
-function viewTomorrow(d, niche) {
-  const main = d.main;
-  const fix = main ? fixesFor(main, d, niche)[0] : null;
-  if (fix) return `
+function evidenceLine(e) {
+  return `<li><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.publisher || e.title)}, ${esc(e.year)}</a> · ${esc(e.country)} · ${esc(KIND_LABEL[e.kind] || e.kind)}${e.sample ? ` · ${esc(e.sample)}` : ''}${e.period ? `, ${esc(e.period)}` : ''}. ${esc(e.measured)}${e.transfer ? ` <i class="muted">Переносимость: ${esc(e.transfer)}</i>` : ''}</li>`;
+}
+
+function seenBlock(p) {
+  const lines = p.seen.map(x => `<li>${esc(x.question)} — <b>${esc(x.answer)}</b>${x.gap === 2 ? ' · большой разрыв' : x.gap === 1 ? ' · частичный разрыв' : x.gap === 0 ? ' · в порядке' : ' · нет данных'}</li>`);
+  if (p.reviews?.neg) lines.push(`<li>В отзывах: ${plural(p.reviews.neg, 'жалоба', 'жалобы', 'жалоб')} на тему «${esc(p.reviews.names.join('», «'))}» из ${p.reviews.count}${p.reviews.quote ? `: «${esc(p.reviews.quote)}»` : ''}${p.gapFrom === 'reviews' ? ' — по ответам всё в порядке, но отзывы говорят другое' : ''}</li>`);
+  return `<ul class="seen">${lines.join('')}</ul>`;
+}
+
+function priorityCard(p, i, pr) {
+  const imp = p.importance === 'high' ? 'высокая важность для клиентов ниши' : p.importance === 'medium' ? 'средняя важность для клиентов ниши' : 'общая самопроверка';
+  return `
+  <article class="prio ${p.status}">
+    <p class="eyebrow">Приоритет ${i + 1} · ${p.status === 'measure' ? 'сначала измерить' : p.gap === 2 ? 'большой разрыв' : 'частичный разрыв'} · ${esc(imp)}</p>
+    <h3>${esc(p.title)}</h3>
+    <dl class="flow">
+      <dt>Чего ждут клиенты</dt><dd>${esc(p.client_view || p.title)}</dd>
+      <dt>Что видно у вас</dt><dd>${seenBlock(p)}${p.status === 'measure' ? '<p class="muted small">Вы ответили «не знаю». Это не штраф: сначала узнайте, как на самом деле.</p>' : ''}</dd>
+      <dt>Что сделать</dt><dd>${esc(p.action)}${p.text ? `<div class="ready"><p>${esc(p.text)}</p><button class="btn ghost small" data-copy="${esc(p.text)}">Скопировать текст</button></div>` : ''}</dd>
+      <dt>Как измерить через неделю</dt><dd>${esc(p.metric || '')}</dd>
+    </dl>
+    ${p.evidence.length || p.importance_basis ? `<details class="why"><summary>На чём это держится</summary>
+      ${p.importance_basis ? `<p class="small">${esc(p.importance_basis)}</p>` : ''}
+      ${p.evidence.length ? `<ul class="src">${p.evidence.map(evidenceLine).join('')}</ul>` : ''}
+      ${p.context.length ? p.context.map(k => bestCard(k, true)).join('') : ''}
+    </details>` : p.context.length ? `<details class="why"><summary>На чём это держится</summary>${p.context.map(k => bestCard(k, true)).join('')}</details>` : ''}
+  </article>`;
+}
+
+// Источник для строки «почему это первое»: российский, если есть, иначе самый надёжный по типу данных.
+const KIND_ORDER = ['behavior', 'survey', 'company', 'mechanism', 'other_industry'];
+function keySource(list = []) {
+  return [...list].sort((a, b) => (/Россия/.test(b.country) ? 1 : 0) - (/Россия/.test(a.country) ? 1 : 0) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind))[0];
+}
+
+function viewTomorrow(d) {
+  const t = d.priorities.tomorrow;
+  const ks = t ? keySource(t.evidence) : null;
+  if (t) return `
     <div class="card focus" id="tomorrow">
-      <p class="eyebrow">Действие на завтра · этап «${esc(main.name)}»</p>
-      <h2>${esc(fix.title)}</h2>
-      <ol>${fix.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
-      <div class="ready"><p>${esc(fix.text)}</p><button class="btn ghost small" data-copy="${esc(fix.text)}">Скопировать текст</button></div>
-      <p class="tip"><b>Через неделю проверьте:</b> ${esc(fix.metric)}. Запишите цифру сегодня, чтобы было с чем сравнить.</p>
-      ${forQuestion(fix.id, 1).map(k => `<p class="eyebrow">Почему это работает</p>${bestCard(k, true)}`).join('')}
+      <p class="eyebrow">Действие на завтра${t.status === 'measure' ? ' · сначала измерить' : ''}</p>
+      <h2>${esc(t.title)}</h2>
+      <p>${esc(t.action)}</p>
+      ${t.text ? `<div class="ready"><p>${esc(t.text)}</p><button class="btn ghost small" data-copy="${esc(t.text)}">Скопировать текст</button></div>` : ''}
+      <p class="tip"><b>Через неделю проверьте:</b> ${esc(t.metric || '')}. Запишите цифру сегодня, чтобы было с чем сравнить.</p>
+      ${ks ? `<p class="muted small">Почему это первое: ${t.importance === 'high' ? 'для клиентов вашей ниши это одно из главных ожиданий' : 'это ожидание клиентов вашей ниши'}${t.status === 'gap' ? ', и по вашим ответам здесь разрыв' : ', а данных у вас пока нет'}. Источник: <a href="${esc(ks.url)}" target="_blank" rel="noopener">${esc(ks.publisher || ks.title)}, ${esc(ks.year)}</a> (${esc(ks.country)}, ${esc(KIND_LABEL[ks.kind] || '')}). Остальные — в «На чём это держится».</p>` : `<p class="muted small">Почему это первое: самый большой разрыв в ваших ответах. Отраслевой базы для вашей сферы у нас нет, поэтому это общая самопроверка.</p>`}
     </div>`;
   return `
     <div class="card focus" id="tomorrow">
       <p class="eyebrow">Действие на завтра</p>
-      <h2>${d.knownStages ? 'Слабых мест по ответам не видно — проверьте их цифрами' : 'Сначала узнайте свои цифры: без них любой совет — гадание'}</h2>
+      <h2>По ответам разрывов не видно — проверьте их цифрами</h2>
       <ol>
-        <li>В течение недели отмечайте каждое новое сообщение и звонок: когда пришёл и когда ответили.</li>
-        <li>Посчитайте за неделю визиты, новых клиентов и средний чек — из кассы или журнала записи.</li>
+        <li>Неделю отмечайте каждое новое сообщение и звонок: когда пришло и когда ответили.</li>
         <li>Откройте свою карточку на картах: рейтинг, сколько отзывов за 3 месяца и на сколько вы ответили.</li>
+        <li>Вставьте отзывы в проверку: они часто показывают то, чего не видно изнутри.</li>
       </ol>
-      <p class="tip"><b>Через неделю проверьте:</b> сколько сообщений ждали ответа дольше часа. Потом пройдите проверку ещё раз уже с цифрами.</p>
+    </div>`;
+}
+
+function viewPriorities(d) {
+  const pr = d.priorities;
+  if (!pr.priorities.length) return '';
+  return `
+    <div class="card prios">
+      <h2>${pr.priorities.length === 1 ? 'Главный приоритет' : `${pr.priorities.length} приоритета`}</h2>
+      ${pr.mode === 'general' ? '<p class="tip">Для вашей сферы у нас нет проверенной отраслевой базы, поэтому это общая самопроверка: без рейтинга важности, только по разрывам в ваших ответах и отзывах.</p>' : ''}
+      ${pr.priorities.map((p, i) => priorityCard(p, i, pr)).join('')}
+      <details class="mgr"><summary>Как выбран порядок</summary><ol>${pr.rule.map(r => `<li>${esc(r)}</li>`).join('')}</ol>${pr.ok.length ? `<p class="small">В порядке по вашим ответам: ${esc(pr.ok.map(o => o.title).join('; '))}.</p>` : ''}</details>
     </div>`;
 }
 
@@ -269,7 +318,7 @@ function viewStageRow(s, d, niche) {
         ${money}
         ${qs.map(q => {
           const opt = d.picked[q.id];
-          const best = opt.leak > 0 ? forQuestion(q.id, 2) : [];
+          const best = opt.leak > 0 ? forQuestion(q.id, 2, niche.id) : [];
           return `<p class="ans"><span>${esc(q.text)}</span> <b>${esc(opt.unknown ? 'не знаю' : opt.label)}</b>${opt.leak > 0 ? `<br><i>Почему это важно: ${esc(q.why)}</i><br><i class="basis">${esc(q.basis)}</i>` : ''}</p>
           ${best.length ? `<div class="bests"><p class="eyebrow">Как это делают лучшие</p>${best.map(k => bestCard(k)).join('')}</div>` : ''}`;
         }).join('')}
@@ -282,21 +331,23 @@ function viewReport() {
   const { niche, rv, d } = compute();
   const biz = state.business || 'Ваш бизнес';
   const main = d.main;
-  const unknownCount = Object.values(d.picked).filter(o => o.unknown).length;
+  const unknownCount = questionsFor(niche.id).filter(q => !(state.answers[q.id] >= 0) || q.options[state.answers[q.id]]?.unknown).length;
   return `
   <section class="report">
     <div class="r-head">
       <p class="eyebrow">Самопроверка · ${esc(niche.name)}${state.demo ? ' · <b>пример: салон и цифры выдуманы</b>' : ''}</p>
       <h1>${esc(biz)}: ${d.index !== null ? `путь клиента на <span class="idx ${scoreClass(d.index)}">${d.index}</span> из 100` : 'индекс не посчитан, мало ответов'}</h1>
-      <p class="muted small">Индекс — среднее по этапам, где есть ответы (${d.knownStages} из 6). Это не оценка выручки, а то, насколько ваши ответы близки к лучшей практике.${unknownCount ? ` Ответов «не знаю»: ${unknownCount}.` : ''}${main ? ` Самый слабый этап: <b>${esc(main.name)}</b>.` : ''}</p>
+      <p class="muted small">Индекс — среднее по этапам, где есть ответы (${d.knownStages} из 6). Это не оценка выручки, а то, насколько ваши ответы близки к лучшей практике.${unknownCount ? ` Ответов «не знаю»: ${unknownCount}.` : ''}</p>
     </div>
 
-    ${viewTomorrow(d, niche)}
+    ${viewTomorrow(d)}
+
+    ${viewPriorities(d)}
 
     <div class="card">
-      <h2>Карта пути клиента</h2>
+      <h2>Шесть этапов пути: навигация по ответам</h2>
       ${journeySvg(d.stages)}
-      <p class="muted small">Рубли у этапов — отдельные сценарии «что если подтянуть только его». <b>Они не складываются</b>: этапы касаются одних и тех же людей. Это потенциальная выручка, не прибыль. Коэффициенты — допущения, опирающиеся на исследования; что именно там измерено, написано у каждого этапа.</p>
+      <p class="muted small">Этапы — для навигации, приоритеты выше выбраны не по ним. Рубли у этапов — отдельные сценарии-допущения «что если подтянуть только его», не обещание. <b>Они не складываются</b>: этапы касаются одних и тех же людей. Это потенциальная выручка, не прибыль. Коэффициенты — допущения, опирающиеся на исследования; что именно там измерено, написано у каждого этапа.</p>
       <div class="stages">${d.stages.map(s => viewStageRow(s, d, niche)).join('')}</div>
     </div>
 
@@ -304,15 +355,9 @@ function viewReport() {
 
     <div class="card ai" id="ai">${viewAi()}</div>
 
-    ${d.weak.slice(1, 3).map(s => fixesFor(s, d, niche)[0]).filter(Boolean).length ? `
-    <div class="card">
-      <p class="eyebrow">Когда закроете первое</p>
-      ${d.weak.slice(1, 3).map(s => { const f = fixesFor(s, d, niche)[0]; return f ? `<h2>${esc(s.name)}</h2>${fixCard(f)}` : ''; }).join('')}
-    </div>` : ''}
-
     <div class="card tools">
       <h2>Что дальше со студией</h2>
-      <p class="muted">Эта проверка — короткая самодиагностика по вашим ответам. Студия «Бизнес пА-новому» проводит полный «Анализ клиентского пути»: смотрит на ваш бизнес глазами клиента, а не по анкете.${main ? ` Для этапа «${esc(main.name)}» у студии есть инструменты:` : ''}</p>
+      <p class="muted">Эта проверка — короткая самодиагностика по вашим ответам. Студия «Бизнес пА-новому» проводит полный «Анализ клиентского пути»: смотрит на ваш бизнес глазами клиента, а не по анкете.${main ? ` Для первого приоритета («${esc(d.priorities.priorities[0]?.title || main.name)}», этап «${esc(main.name)}») у студии есть инструменты:` : ''}</p>
       ${main ? `<ul>${(STUDIO_TOOLS[main.id] || []).map(t => `<li><b>${esc(t.name)}</b> — ${esc(t.what)}</li>`).join('')}</ul>` : ''}
     </div>
 
@@ -357,13 +402,28 @@ function viewReviewInsights(rv) {
 
 function aiPayload() {
   const { niche, d } = compute();
-  const answers = QUESTIONS.map(base => {
-    const q = questionFor(base, niche.id), opt = d.picked[q.id];
-    return { id: q.id, stage: STAGES.find(s => s.id === q.stage).name, question: q.text, answer: opt.unknown ? 'не знаю' : opt.label };
+  const answers = questionsFor(niche.id).map(q => {
+    const i = state.answers[q.id], opt = i >= 0 ? q.options[i] : null;
+    return { id: q.id, stage: STAGES.find(s => s.id === q.stage).name, question: q.text, answer: !opt || opt.unknown ? 'не знаю' : opt.label };
   });
-  const weak = QUESTIONS.filter(q => d.picked[q.id].leak > 0).map(q => q.id);
-  const principles = [...new Map(weak.flatMap(id => forQuestion(id, 3)).map(k => [k.id, { id: k.id, who: k.who, principle: k.principle, for: k.questions }])).values()].slice(0, 15);
-  return { mode: 'insights', niche: niche.name, answers, principles, reviews: anonReviews().slice(0, 30) };
+  const pr = d.priorities.priorities;
+  const priorities = pr.map(p => ({ id: p.id, title: p.title, status: p.status, action: p.action }));
+  // Принципы: доказательства приоритетов (своей ниши) и записи базы, все с id, чтобы проверка могла их сверить.
+  const principles = [...new Map([
+    ...pr.flatMap(p => p.evidence.map(e => [e.id, { id: e.id, who: `${e.publisher || e.title}, ${e.year}, ${e.country}`, principle: e.measured }])),
+    ...pr.flatMap(p => p.context.map(k => [k.id, { id: k.id, who: k.who, principle: k.principle }])),
+  ]).values()].slice(0, 15);
+  return { mode: 'insights', niche: niche.name, priorities, answers, principles, reviews: anonReviews().slice(0, 30) };
+}
+
+function principleLabel(id) {
+  const { d } = compute();
+  for (const p of d.priorities.priorities) {
+    const e = p.evidence.find(x => x.id === id);
+    if (e) return `${e.publisher || e.title}, ${e.year}`;
+  }
+  const k = byId(id);
+  return k ? `${k.who} — ${k.principle}` : '';
 }
 
 function viewAi() {
@@ -373,8 +433,8 @@ function viewAi() {
   return `
     <p class="eyebrow">Нейросеть, по желанию</p>
     <h2>Второе мнение от ИИ</h2>
-    <p class="muted">Нейросеть посмотрит ваши ответы${p.reviews.length ? ' и отзывы' : ''} и отдельно покажет: факты из анкеты, цитаты из отзывов и гипотезы. Её ответ проверяет код: выводы без ссылки на ваш ответ, выдуманные цитаты, обещания денег и выдуманные бонусы в ответе клиенту отбрасываются.</p>
-    <p class="small">Уйдёт: сфера, 12 вопросов с вашими ответами, принципы из базы «Как это делают лучшие»${p.reviews.length ? `, ${plural(p.reviews.length, 'отзыв', 'отзыва', 'отзывов')} без имён и контактов` : ''}. Не уйдёт: название бизнеса, цифры визитов и чека, ваши контакты.</p>
+    <p class="muted">Нейросеть объяснит приоритеты выше простыми словами. Порядок она не меняет и новых цифр не добавляет: приоритеты выбраны кодом по исследованиям и вашим ответам. Отдельно она покажет факты из анкеты, цитаты из отзывов и гипотезы. Её ответ проверяет код: выводы без ссылки на ваш ответ, выдуманные цитаты, обещания денег и выдуманные бонусы в ответе клиенту отбрасываются.</p>
+    <p class="small">Уйдёт: сфера, приоритеты, вопросы анкеты с вашими ответами, источники приоритетов${p.reviews.length ? `, ${plural(p.reviews.length, 'отзыв', 'отзыва', 'отзывов')} без имён и контактов` : ''}. Не уйдёт: название бизнеса, цифры визитов и чека, ваши контакты.</p>
     <details class="mgr"><summary>Показать, что именно отправится</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>
     <button class="btn primary" data-act="ai" ${a?.loading ? 'disabled' : ''}>${a?.loading ? 'Нейросеть думает, до 30 секунд…' : 'Отправить и получить разбор'}</button>
     ${a?.error ? `<p class="muted small" role="alert">${esc(a.error)}</p>` : ''}`;
@@ -382,7 +442,8 @@ function viewAi() {
 
 function viewAiResult(a) {
   const { d } = compute();
-  const label = id => { const q = QUESTIONS.map(x => questionFor(x, state.niche)).find(x => x.id === id); return q ? `${q.text} — ${d.picked[id].unknown ? 'не знаю' : d.picked[id].label}` : id; };
+  const label = id => { const q = questionsFor(state.niche).find(x => x.id === id); if (!q) return id; const i = state.answers[id], o = i >= 0 ? q.options[i] : null; return `${q.text} — ${!o || o.unknown ? 'не знаю' : o.label}`; };
+  const prTitle = id => d.priorities.priorities.find(p => p.id === id)?.title || id;
   const flags = a.flags?.length ? `<details class="mgr"><summary>Что отфильтровала проверка (${a.flags.length})</summary><ul>${a.flags.map(f => `<li>${esc(f)}</li>`).join('')}</ul></details>` : '';
   if (!a.verified) return `
     <p class="eyebrow">Нейросеть</p>
@@ -394,10 +455,10 @@ function viewAiResult(a) {
     <p class="eyebrow">Нейросеть · ответ проверен</p>
     <h2>Второе мнение от ИИ</h2>
     <h3>Факты из ваших ответов</h3>
-    <ul class="ai-list">${a.facts.map(f => `<li>${esc(f.text)}<br><i class="muted small">Опирается на ответ: ${esc(label(f.ref))}${f.principle && byId(f.principle) ? ` · принцип: ${esc(byId(f.principle).who)} — ${esc(byId(f.principle).principle)}` : ''}</i></li>`).join('')}</ul>
+    <ul class="ai-list">${a.facts.map(f => `<li>${esc(f.text)}<br><i class="muted small">Опирается на ответ: ${esc(label(f.ref))}${f.principle && principleLabel(f.principle) ? ` · источник: ${esc(principleLabel(f.principle))}` : ''}</i></li>`).join('')}</ul>
     ${a.quotes.length ? `<h3>Цитаты из отзывов</h3>${a.quotes.map(q => `<blockquote>«${esc(q.text)}»</blockquote>${q.note ? `<p class="muted small">${esc(q.note)}</p>` : ''}`).join('')}` : ''}
     ${a.hypotheses.length ? `<h3>Гипотезы — проверьте сами</h3><ul class="ai-list">${a.hypotheses.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}
-    ${a.first_step ? `<p class="tip"><b>Шаг, который предлагает ИИ:</b> ${esc(a.first_step)}</p>` : ''}
+    ${a.explain?.length ? `<h3>Почему эти приоритеты</h3><ul class="ai-list">${a.explain.map(e => `<li><b>${esc(prTitle(e.priority))}.</b> ${esc(e.text)}</li>`).join('')}</ul>` : ''}
     ${a.reply ? `<div class="ready"><p class="muted small">${a.replySafe ? 'Ответ нейросети обещал лишнее, поэтому показываем безопасный шаблон ответа на тяжёлый отзыв' : 'Черновик ответа на самый тяжёлый отзыв — поправьте под себя'}</p><p>${esc(a.reply)}</p><button class="btn ghost small" data-copy="${esc(a.reply)}">Скопировать</button></div>` : ''}
     ${flags}`;
 }
@@ -486,12 +547,12 @@ function leadText(name, contact) {
     `Этапы (балл, сценарий выручки; сценарии не складываются):`,
     ...d.stages.map(stageLine),
     ``,
-    `Слабые ответы:`,
-    ...qs.filter(q => d.picked[q.id].leak > 0).map(q => `· [${STAGES.find(s => s.id === q.stage).name}] ${q.text} — ${d.picked[q.id].label}`),
-    `Не знает: ${qs.filter(q => d.picked[q.id].unknown).map(q => q.text).join('; ') || 'нет'}`,
+    `Приоритеты (${d.priorities.mode === 'niche' ? 'по карте ожиданий ниши' : 'общая самопроверка, без отраслевого рейтинга'}):`,
+    ...d.priorities.priorities.map((p, i) => `${i + 1}. ${p.title} — ${p.status === 'measure' ? 'не знает, сначала измерить' : p.gap === 2 ? 'большой разрыв' : 'частичный разрыв'}: ${p.seen.map(x => `${x.question} — ${x.answer}`).join('; ')}`),
+    `Не знает: ${questionsFor(niche.id).filter(q => !(state.answers[q.id] >= 0) || q.options[state.answers[q.id]]?.unknown).map(q => q.text).join('; ') || 'нет'}`,
   ];
   if (rv && rv.count) lines.push('', `Отзывы: ${rv.count} шт., жалобы: ${rv.complaints.map(t => `${t.name} (${t.neg})`).join(', ') || 'нет'}`);
-  if (d.main) lines.push('', `Самый слабый этап: ${d.main.name}. Что предложить: ${(STUDIO_TOOLS[d.main.id] || []).map(t => t.name).join(' или ')}`);
+  if (d.main) lines.push('', `Первый приоритет на этапе «${d.main.name}». Что предложить: ${(STUDIO_TOOLS[d.main.id] || []).map(t => t.name).join(' или ')}`);
   return lines.join('\n');
 }
 
@@ -616,7 +677,7 @@ async function share() {
 function demo() {
   Object.assign(state, fresh(), {
     demo: true, niche: 'beauty', business: 'Студия «Лён»', visits: 270, newClients: 50, check: 2000,
-    answers: { rating: 1, replies: 1, speed: 2, booking: 0, upsell: 1, packs: 2, after: 2, lost: 2, ask: 1, friend: 2, signature: 1, complaint: 1 },
+    answers: { rating: 1, replies: 1, speed: 2, booking: 0, upsell: 1, packs: 2, after: 2, lost: 2, ask: 1, friend: 2, signature: 1, complaint: 1, master_card: 1, price_upfront: 1 },
     reviews: DEMO_REVIEWS,
   });
   analyzeAndReport(true);

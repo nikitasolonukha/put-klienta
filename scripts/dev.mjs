@@ -25,10 +25,15 @@ http.createServer(async (req, res) => {
   let raw = '';
   for await (const c of req) raw += c;
   if (url.pathname === '/__crm') {
-    const ok = process.env.CRM_STUB === 'ok';
-    console.log(`[заглушка CRM] ${ok ? 'принято' : 'ошибка'}: ${raw.slice(0, 80)}…`);
-    res.statusCode = ok ? 200 : 500;
-    return res.end(JSON.stringify(ok ? { ok: true, id: 7 } : { ok: false }));
+    // CRM_STUB: ok — ответ по контракту; fail — 500; html — 200 со страницей; empty — 200 без тела; noid — {ok:true} без номера.
+    const mode = process.env.CRM_STUB;
+    console.log(`[заглушка CRM] ${mode}: ${raw.slice(0, 80)}…`);
+    if (mode === 'html') { res.statusCode = 200; res.setHeader('Content-Type', 'text/html'); return res.end('<html><body>OK</body></html>'); }
+    if (mode === 'empty') { res.statusCode = 200; return res.end(); }
+    res.setHeader('Content-Type', 'application/json');
+    if (mode === 'noid') { res.statusCode = 200; return res.end('{"ok":true}'); }
+    res.statusCode = mode === 'ok' ? 200 : 500;
+    return res.end(JSON.stringify(mode === 'ok' ? { ok: true, id: 7 } : { ok: false }));
   }
   if (url.pathname.startsWith('/api/')) {
     const name = url.pathname.slice(5).replace(/[^a-z]/g, '');

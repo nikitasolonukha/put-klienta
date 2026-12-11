@@ -1,13 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { processLead, leadMode } from '../lib/lead.js';
+import { processLead, leadMode, crmConfirmed } from '../lib/lead.js';
 import { guardAnswer, SAFE_REPLY } from '../lib/aiGuard.js';
 import { anonymize } from '../src/privacy.js';
 
 const body = { name: 'Тест', contact: '@test', text: 'разбор' };
-const reply = (status, json) => Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => json });
+const raw = (status, text, type) => Promise.resolve({ ok: status >= 200 && status < 300, status, headers: { get: h => (h.toLowerCase() === 'content-type' ? type ?? null : null) }, text: async () => text });
+const reply = (status, json) => raw(status, JSON.stringify(json), 'application/json; charset=utf-8');
 
 // ---------- заявка ----------
+
+test('заявка: HTML, пустой ответ, голый 200 и {ok:true} без номера — не подтверждение CRM', async () => {
+  const env = { CRM_WEBHOOK_URL: 'https://crm.test/hook', TG_BOT_TOKEN: 'x', TG_CHAT_ID: '1' };
+  const cases = [
+    ['HTML 200', () => raw(200, '<html><body>OK</body></html>', 'text/html')],
+    ['пустой 200', () => raw(200, '', null)],
+    ['пустой JSON 200', () => raw(200, '', 'application/json')],
+    ['текст OK 200', () => raw(200, 'OK', 'text/plain')],
+    ['JSON без ok', () => reply(200, { id: 5 })],
+    ['ok:true без номера', () => reply(200, { ok: true })],
+    ['ok:"true" строкой', () => reply(200, { ok: 'true', id: 5 })],
+    ['JSON-текст с типом html', () => raw(200, '{"ok":true,"id":5}', 'text/html')],
+    ['201 с пустым номером', () => reply(201, { ok: true, id: '  ' })],
+  ];
+  for (const [name, crm] of cases) {
+    const urls = [];
+    const r = await processLead(body, env, url => { urls.push(url); return url.includes('crm.test') ? crm() : reply(200, { ok: true }); });
+    assert.equal(r.json.ok, false, name);
+    assert.notEqual(r.json.confirmed, true, name);
+    assert.equal(r.status, 502, name);
+    assert.equal(urls.length, 1, name + ': Telegram не вызывается и не заменяет CRM');
+  }
+  assert.deepEqual(crmConfirmed(200, 'application/json', '{"ok":true,"id":"A-1"}'), { id: 'A-1' });
+});
 
 test('заявка: без CRM — демо, ничего не отправляется', async () => {
   let calls = 0;
@@ -26,7 +51,7 @@ test('заявка: CRM подтвердила — успех, Telegram толь
   });
   assert.equal(r.status, 200);
   assert.equal(r.json.confirmed, true);
-  assert.equal(r.json.id, 42);
+  assert.equal(r.json.id, '42');
   assert.equal(r.json.notified, false, 'падение Telegram не ломает принятую заявку');
   assert.ok(urls[0].includes('crm.test'), 'сначала CRM');
 });
@@ -68,7 +93,8 @@ test('ИИ: обещание денег и факт без ссылки на а�
   }, ctx);
   assert.equal(g.verified, false);
   assert.equal(g.facts.length, 0);
-  assert.equal(g.first_step, '');
+  assert.equal(g.first_step, undefined, 'свой первый шаг ИИ не принимается: приоритет выбирает код');
+  assert.ok(g.flags.some(f => f.includes('первый шаг')));
   assert.ok(g.flags.length >= 3);
 });
 
