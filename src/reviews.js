@@ -91,7 +91,7 @@ export function aggregate(reviews, marks, source) {
     for (const b of ['pos', 'neg']) for (const id of m[b] || []) {
       if (!stats[id]) continue;
       stats[id][b]++;
-      if (stats[id].quotes[b].length < 2) stats[id].quotes[b].push(quote);
+      if (stats[id].quotes[b].length < 4) stats[id].quotes[b].push(quote);
     }
   });
   const topics = TOPICS.map(t => ({ ...t, ...stats[t.id] }));

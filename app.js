@@ -173,6 +173,19 @@ async function analyzeAndReport() {
   save(); go('report');
 }
 
+const usedQuotes = new Set();
+// Не повторяем одну цитату под разными темами.
+function pickQuote(list = []) {
+  const q = list.find(x => !usedQuotes.has(x));
+  if (q) usedQuotes.add(q);
+  return q;
+}
+function plural(n) {
+  const m10 = n % 10, m100 = n % 100;
+  const w = m10 === 1 && m100 !== 11 ? 'отзыв' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'отзыва' : 'отзывов';
+  return `${n} ${w}`;
+}
+
 function compute() {
   const niche = nicheById(state.niche || 'other');
   const clients = state.clients || niche.clientsDefault;
@@ -299,14 +312,15 @@ function accuracyNote(rv) {
 }
 
 function viewReviewInsights(rv) {
+  usedQuotes.clear();
   const quote = q => q ? `<blockquote>«${esc(q)}»</blockquote>` : '';
   return `
   <div class="card">
     <h2>Что говорят клиенты</h2>
     <p class="muted">Разобрали ${rv.count} отзывов: ${rv.positive} тёплых, ${rv.negative} с претензией. ${rv.source === 'ai' ? 'Каждый отзыв разметила нейросеть, частые жалобы учтены в потерях этапов.' : 'Это черновая разметка по ключевым словам без нейросети: она может ошибаться, поэтому на рубли не влияет.'}</p>
     <div class="two">
-      <div><h3>Хвалят</h3>${rv.praises.length ? rv.praises.map(t => `<div class="topic"><b>${esc(t.name)}</b> <span class="muted">${t.pos} упоминаний</span>${quote(t.quotes.pos[0])}</div>`).join('') : '<p class="muted">Явных тем похвалы не нашли.</p>'}</div>
-      <div><h3>Жалуются</h3>${rv.complaints.length ? rv.complaints.map(t => `<div class="topic neg"><b>${esc(t.name)}</b> <span class="muted">${t.neg} упоминаний · этап «${esc(STAGES.find(s => s.id === t.stage).name)}»</span>${quote(t.quotes.neg[0])}</div>`).join('') : '<p class="muted">Жалоб почти нет, отлично.</p>'}</div>
+      <div><h3>Хвалят</h3>${rv.praises.length ? rv.praises.map(t => `<div class="topic"><b>${esc(t.name)}</b> <span class="muted">${plural(t.pos)}</span>${quote(pickQuote(t.quotes.pos))}</div>`).join('') : '<p class="muted">Явных тем похвалы не нашли.</p>'}</div>
+      <div><h3>Жалуются</h3>${rv.complaints.length ? rv.complaints.map(t => `<div class="topic neg"><b>${esc(t.name)}</b> <span class="muted">${plural(t.neg)} · этап «${esc(STAGES.find(s => s.id === t.stage).name)}»</span>${quote(pickQuote(t.quotes.neg))}</div>`).join('') : '<p class="muted">Жалоб почти нет, отлично.</p>'}</div>
     </div>
     ${rv.praises[0] ? `<p class="tip">Используйте сильную сторону: «${esc(rv.praises[0].name.toLowerCase())}» — то, за что вас выбирают. Вынесите это в первую строку описания карточки и в ответы на отзывы.</p>` : ''}
   </div>`;
