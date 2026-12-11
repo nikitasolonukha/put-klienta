@@ -350,7 +350,7 @@ function leadText(name, contact) {
     ...d.stages.map(s => `· ${s.name}: ${s.score} · ${s.money ? fmtRub(s.money) : 'ок'}`),
     ``,
     `Слабые ответы:`,
-    ...QUESTIONS.filter(q => d.picked[q.id].leak > 0).map(q => `· ${q.text} — ${d.picked[q.id].label}`),
+    ...QUESTIONS.filter(q => d.picked[q.id].leak > 0).map(q => `· [${STAGES.find(s => s.id === q.stage).name}] ${q.text} — ${d.picked[q.id].label}`),
   ];
   if (rv && rv.count) {
     lines.push('', `Отзывы: ${rv.count} шт., жалобы: ${rv.complaints.map(t => `${t.name} (${t.neg})`).join(', ') || 'нет'}`);
