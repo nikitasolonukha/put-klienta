@@ -86,5 +86,5 @@ export function fill(fix, niche, extra = {}) {
   };
   const sub = s => s.replace(/\{(\w+)\}/g, (_, k) => map[k] ?? `{${k}}`);
   const text = t[fix.id] || fix.text;
-  return { ...fix, title: sub(fix.title), steps: fix.steps.map(sub), text: sub(text), metric: METRICS[fix.id] };
+  return { ...fix, title: sub(fix.title), steps: (t.steps?.[fix.id] || fix.steps).map(sub), text: sub(text), metric: METRICS[fix.id] };
 }

@@ -138,3 +138,11 @@ test('«не знаю» не считается слабым ответом и �
   assert.ok(Object.values(d.picked).every(o => o.unknown && o.leak === 0));
   for (const s of STAGES) assert.equal(pickFixes(s.id, d.picked, nicheById('beauty'), '').filter(f => d.picked[f.id].leak > 0).length, 0);
 });
+
+test('кафе: шаги «после первого визита» про карту гостя, а не про мастера', async () => {
+  const { FIXES, fill } = await import('../src/fixes.js');
+  const { nicheById } = await import('../src/score.js');
+  const f = fill(FIXES.return.find(x => x.id === 'after'), nicheById('food'));
+  assert.ok(f.steps.join(' ').includes('карту гостя'), f.steps.join(' '));
+  assert.ok(!f.steps.join(' ').includes('кто работал с клиентом'));
+});
