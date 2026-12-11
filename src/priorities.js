@@ -37,6 +37,48 @@ export function supportOf(e) {
   return (e.evidence || []).some(ev => ev.in_niche !== false && ['behavior', 'survey'].includes(ev.kind)) ? 'data' : 'hypothesis';
 }
 
+// Какой источник показать рядом с «Действием на завтра». Если в карте выбран key_evidence — он.
+// Иначе: измерено именно в нише, поведение или опрос, методика раскрыта (method: open > partial > none).
+// Страна и свежесть выбор не решают: важнее прямое соответствие выводу и прозрачная методика.
+const KIND_ORDER = ['behavior', 'survey', 'company', 'mechanism', 'other_industry'];
+const METHOD_ORDER = { open: 0, partial: 1, none: 2 };
+export function keyEvidence(e) {
+  const list = e.evidence || [];
+  if (e.key_evidence) { const k = list.find(ev => ev.id === e.key_evidence); if (k) return k; }
+  const direct = ev => ev.in_niche !== false && ['behavior', 'survey'].includes(ev.kind) ? 0 : 1;
+  return [...list].sort((a, b) => direct(a) - direct(b)
+    || (METHOD_ORDER[a.method] ?? 1) - (METHOD_ORDER[b.method] ?? 1)
+    || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind))[0] || null;
+}
+
+// «Почему это первое» — три разных утверждения, которые нельзя смешивать:
+//   niche  — важно ли это клиентам ниши (данные исследований или гипотеза);
+//   yours  — что видно у этого бизнеса (ответы, отзывы или «не знаю»);
+//   action — чем является действие: проба с проверкой через неделю, а не доказанный результат.
+export function whyFirst(t) {
+  if (!t) return null;
+  if (t.mode === 'general') return {
+    niche: 'Отраслевой базы для вашей сферы у нас нет, поэтому это общая самопроверка: важность для клиентов не оцениваем.',
+    yours: t.status === 'measure' ? 'Вы ответили «не знаю» — сначала узнайте, как на самом деле.' : 'Здесь самый большой разрыв в ваших ответах' + (t.gapFrom === 'reviews' ? ' — его показали отзывы.' : '.'),
+    action: ACTION_NOTE(t), key: null,
+  };
+  const key = keyEvidence(t);
+  const niche = t.support === 'hypothesis'
+    ? 'Это рабочая гипотеза: прямых данных, что это важно клиентам вашей ниши, нет. Проверьте на своих цифрах.'
+    : `Это ${t.importance === 'high' ? 'одно из главных ожиданий' : 'ожидание'} клиентов вашей ниши — так показывают исследования${t.key_claim ? `: ${t.key_claim}` : ''}.`;
+  const seen = (t.seen || []).filter(x => x.gap > 0).map(x => `«${x.question}» — ${x.answer}`);
+  const rv = t.reviewsConfirm ? `отзывы: ${t.reviews.neg} из ${t.reviews.count} жалуются на это` : '';
+  const yours = t.status === 'measure'
+    ? 'По вашим ответам этого не видно: вы ответили «не знаю». Поэтому первое — измерить.'
+    : `Это видно у вас: ${[seen.length ? `ответ ${seen.join('; ')}` : '', rv].filter(Boolean).join('; ')}.`;
+  return { niche, yours, action: ACTION_NOTE(t), key };
+}
+
+function ACTION_NOTE(t) {
+  if (t.status === 'measure') return 'Действие — это замер: он покажет, есть ли здесь разрыв, и только потом стоит что-то менять.';
+  return 'Действие стоит попробовать, но это не доказанный результат: исследования показывают, что важно клиентам и почему они уходят, а не то, что именно этот шаг вернёт клиента. Поэтому через неделю сверьте метрику.';
+}
+
 // Сколько подтверждённых ожиданий нужно, чтобы показывать отраслевую карту, а не общую самопроверку.
 export const MIN_CONFIRMED = 3;
 
@@ -133,6 +175,7 @@ function nicheItems(nicheId, answers, rv) {
       text: status === 'measure' ? '' : e.text || '',
       metric: status === 'measure' ? e.measure_metric || e.metric : e.metric,
       evidence: e.evidence, evidenceRank: bestEvidenceRank(e.evidence), context_note: e.context_note || '',
+      key_evidence: e.key_evidence || null, key_claim: e.key_claim || '',
       context: (e.context || []).map(id => byId(id)).filter(Boolean).map(k => ({ ...k, ...fitFor(k, nicheId) })),
       questions: e.questions,
     };

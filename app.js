@@ -7,7 +7,7 @@ import { DEMO_REVIEWS } from './src/demo.js';
 import { CONFIG } from './src/config.js';
 import { anonymize } from './src/privacy.js';
 import { forQuestion, byId, TYPE_LABEL } from './src/knowledge.js';
-import { KIND_LABEL } from './src/priorities.js';
+import { KIND_LABEL, whyFirst } from './src/priorities.js';
 
 const app = document.getElementById('app');
 const KEY = 'put-klienta-v2';
@@ -232,8 +232,9 @@ function bestCard(k, compact = false) {
 }
 
 function evidenceLine(e) {
-  return `<li><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.publisher || e.title)}, ${esc(e.year)}</a> · ${esc(e.country)} · ${esc(KIND_LABEL[e.kind] || e.kind)}${e.sample ? ` · ${esc(e.sample)}` : ''}${e.period ? `, ${esc(e.period)}` : ''}. ${esc(e.measured)}${e.transfer ? ` <i class="muted">Переносимость: ${esc(e.transfer)}</i>` : ''}</li>`;
+  return `<li><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.publisher || e.title)}, ${esc(e.year)}</a> · ${esc(e.country)} · ${esc(KIND_LABEL[e.kind] || e.kind)}${e.sample ? ` · ${esc(e.sample)}` : ''}${e.period ? `, ${esc(e.period)}` : ''}. ${esc(e.measured)}${e.transfer ? ` <i class="muted">Переносимость: ${esc(e.transfer)}</i>` : ''}${e.report_url ? ` <i class="muted"><a href="${esc(e.report_url)}" target="_blank" rel="noopener">Страница самого отчёта</a>. ${esc(e.report_note || '')}</i>` : ''}${METHOD_LABEL[e.method] ? ` <i class="muted">Методика: ${METHOD_LABEL[e.method]}.</i>` : ''}</li>`;
 }
+const METHOD_LABEL = { open: 'раскрыта', partial: 'раскрыта частично', none: 'не опубликована' };
 
 function seenBlock(p) {
   const lines = p.seen.map(x => `<li>${esc(x.question)} — <b>${esc(x.answer)}</b>${x.gap === 2 ? ' · большой разрыв' : x.gap === 1 ? ' · частичный разрыв' : x.gap === 0 ? ' · в порядке' : ' · нет данных'}</li>`);
@@ -264,15 +265,15 @@ function priorityCard(p, i, pr) {
   </article>`;
 }
 
-// Источник для строки «почему это первое»: российский, если есть, иначе самый надёжный по типу данных.
-const KIND_ORDER = ['behavior', 'survey', 'company', 'mechanism', 'other_industry'];
-function keySource(list = []) {
-  return [...list].sort((a, b) => (/Россия/.test(b.country) ? 1 : 0) - (/Россия/.test(a.country) ? 1 : 0) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind))[0];
+// Строка источника для «Почему это первое»: кто, когда, на ком измерено.
+function keyLine(k) {
+  if (!k) return '';
+  return `<a href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.publisher || k.title)}, ${esc(k.year)}</a> (${esc([k.country, KIND_LABEL[k.kind], k.sample, METHOD_LABEL[k.method] ? `методика ${METHOD_LABEL[k.method]}` : ''].filter(Boolean).join('; '))})`;
 }
 
 function viewTomorrow(d) {
   const t = d.priorities.tomorrow;
-  const ks = t ? keySource(t.evidence) : null;
+  const w = whyFirst(t);
   if (t) return `
     <div class="card focus" id="tomorrow">
       <p class="eyebrow">Действие на завтра${t.status === 'measure' ? ' · сначала измерить' : ''}</p>
@@ -280,8 +281,12 @@ function viewTomorrow(d) {
       <p>${esc(t.action)}</p>
       ${t.text ? `<div class="ready"><p>${esc(t.text)}</p><button class="btn ghost small" data-copy="${esc(t.text)}">Скопировать текст</button></div>` : ''}
       <p class="tip"><b>Через неделю проверьте:</b> ${esc(t.metric || '')}. Запишите цифру сегодня, чтобы было с чем сравнить.</p>
-      ${t.support === 'hypothesis' ? `<p class="muted small">Почему это первое: по вашим ответам здесь ${t.status === 'gap' ? 'разрыв' : 'нет данных'}, а по подтверждённым ожиданиям ниши разрывов не видно. Это гипотеза: прямых данных, что это ожидание важно клиентам вашей ниши, нет, поэтому через неделю сверьте результат со своими цифрами.${ks ? ` Косвенно: <a href="${esc(ks.url)}" target="_blank" rel="noopener">${esc(ks.publisher || ks.title)}, ${esc(ks.year)}</a> (${esc(ks.country)}).` : ''}</p>`
-      : ks ? `<p class="muted small">Почему это первое: ${t.importance === 'high' ? 'для клиентов вашей ниши это одно из главных ожиданий' : 'это ожидание клиентов вашей ниши'}${t.status === 'gap' ? ', и по вашим ответам здесь разрыв' : ', а данных у вас пока нет'}. Источник: <a href="${esc(ks.url)}" target="_blank" rel="noopener">${esc(ks.publisher || ks.title)}, ${esc(ks.year)}</a> (${esc(ks.country)}, ${esc(KIND_LABEL[ks.kind] || '')}). Остальные — в «На чём это держится».</p>` : `<p class="muted small">Почему это первое: самый большой разрыв в ваших ответах. Отраслевой базы для вашей сферы у нас нет, поэтому это общая самопроверка.</p>`}
+      <dl class="why-first">
+        <dt>Почему это первое</dt>
+        <dd><b>Для клиентов ниши.</b> ${esc(w.niche)}${w.key ? ` ${t.support === 'hypothesis' ? 'Косвенно' : 'Источник'}: ${keyLine(w.key)}.` : ''}</dd>
+        <dd><b>У вас.</b> ${esc(w.yours)}</dd>
+        <dd><b>Действие.</b> ${esc(w.action)}</dd>
+      </dl>
     </div>`;
   return `
     <div class="card focus" id="tomorrow">

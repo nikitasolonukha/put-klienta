@@ -228,3 +228,7 @@ details.why ul.src li { margin-bottom: 8px; }
 .sup { margin: -6px 0 12px; font-size: 13px; }
 .sup.ok { color: var(--good); }
 .sup.hyp { color: var(--mid); }
+dl.why-first { margin: 14px 0 0; font-size: 13px; color: var(--muted); }
+dl.why-first dt { font-weight: 600; margin-bottom: 4px; }
+dl.why-first dd { margin: 0 0 4px; }
+dl.why-first b { font-weight: 600; color: inherit; }

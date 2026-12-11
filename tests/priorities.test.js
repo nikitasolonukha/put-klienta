@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prioritize, hasMap, supportOf, MIN_CONFIRMED, KIND_LABEL } from '../src/priorities.js';
+import { prioritize, hasMap, supportOf, MIN_CONFIRMED, KIND_LABEL, keyEvidence, whyFirst } from '../src/priorities.js';
 import { NICHE_MAPS } from '../src/expectations.js';
 import { questionsFor, NICHES } from '../src/data.js';
 import { diagnose } from '../src/score.js';
@@ -247,4 +247,63 @@ test('в каждой карте нет скрытой ничьей: после�
     const orders = prioritize({ niche, answers: {} }).all.map(p => p.order);
     assert.equal(new Set(orders).size, orders.length, `${niche}: два ожидания начинаются с одного вопроса — порядок решал бы файл`);
   }
+});
+
+test('«Почему это первое» разделяет важность для ниши, то, что видно у вас, и статус действия', () => {
+  for (const niche of [...Object.keys(NICHE_MAPS), 'other']) {
+    for (const answers of [worst(niche), {}]) {
+      const t = prioritize({ niche, answers }).tomorrow;
+      const w = whyFirst(t);
+      assert.ok(w.niche && w.yours && w.action, niche);
+      assert.notEqual(w.niche, w.yours);
+      // Исследование про отток не доказывает, что действие сработает: формулировка не обещает результат.
+      assert.doesNotMatch(w.action, /вернёт клиентов|гарантир|точно сработает/i, niche);
+      if (t.status === 'measure') { assert.match(w.yours, /не знаю/); assert.match(w.action, /замер/); }
+      else { assert.match(w.yours, /видно у вас|разрыв/); assert.match(w.action, /не доказанный результат/); }
+      if (t.support === 'hypothesis') assert.match(w.niche, /гипотез/);
+      if (t.mode === 'general') { assert.match(w.niche, /общая самопроверка/); assert.equal(w.key, null); }
+    }
+  }
+});
+
+test('ссылка у «Действия на завтра»: прямое измерение и методика важнее страны', () => {
+  const e = { evidence: [
+    { id: 'ru_retell', country: 'Россия', kind: 'survey', in_niche: true, method: 'none' },
+    { id: 'open_niche', country: 'США', kind: 'survey', in_niche: true, method: 'open' },
+    { id: 'ru_other', country: 'Россия', kind: 'behavior', in_niche: false, method: 'open' },
+  ] };
+  assert.equal(keyEvidence(e).id, 'open_niche');
+  assert.equal(keyEvidence({ ...e, key_evidence: 'ru_retell' }).id, 'ru_retell', 'явный выбор в карте важнее правила');
+});
+
+test('в картах ключевой источник существует и для подтверждённого ожидания измерен в самой нише', () => {
+  for (const niche of Object.keys(NICHE_MAPS)) for (const e of NICHE_MAPS[niche].expectations) {
+    if (e.key_evidence) assert.ok(e.evidence.some(ev => ev.id === e.key_evidence), `${niche}/${e.id}: key_evidence есть в списке`);
+    const k = keyEvidence(e);
+    // Ключ подтверждённого ожидания — измерение в самой нише: поведение или опрос, либо исследование с открытой методикой.
+    if (supportOf(e) === 'data') assert.ok(k.in_niche !== false && (['behavior', 'survey'].includes(k.kind) || k.method === 'open'), `${niche}/${e.id}: ${k.id}`);
+    if (e.key_claim) assert.ok(e.key_evidence, `${niche}/${e.id}: утверждение на первом экране привязано к конкретному источнику`);
+  }
+});
+
+test('у каждого ожидания явно выбран источник для первого экрана, у каждого доказательства указана методика', () => {
+  for (const niche of Object.keys(NICHE_MAPS)) for (const e of NICHE_MAPS[niche].expectations) {
+    assert.ok(e.key_evidence, `${niche}/${e.id}: key_evidence`);
+    for (const ev of e.evidence) assert.ok(['open', 'partial', 'none'].includes(ev.method), `${niche}/${ev.id}: method`);
+    // Гипотеза не получает утверждения о важности на первом экране.
+    if (supportOf(e) === 'hypothesis') assert.ok(!e.key_claim, `${niche}/${e.id}: у гипотезы нет key_claim`);
+  }
+});
+
+test('детские центры и фитнес: первым экраном не стоит пересказ без методики там, где есть источник с методикой', () => {
+  const kids = Object.fromEntries(NICHE_MAPS.kids.expectations.map(e => [e.id, keyEvidence(e)]));
+  assert.equal(kids.child_wants_to_go.id, 'hse_meo_2013_dropout_reasons');
+  assert.equal(kids.child_wants_to_go.method, 'open');
+  assert.notEqual(kids.child_wants_to_go.id, 'vyberu_2026', 'коммерческий опрос без методики — только фон');
+  assert.equal(supportOf(NICHE_MAPS.kids.expectations.find(e => e.id === 'visible_progress')), 'hypothesis');
+  const fit = Object.fromEntries(NICHE_MAPS.fitness.expectations.map(e => [e.id, keyEvidence(e)]));
+  // HFA: на странице отчёта чисел нет — цифры подписаны как пересказ, страница отчёта дана отдельно.
+  assert.match(fit.noticed_when_missing.publisher, /Health Club Management/);
+  assert.equal(fit.noticed_when_missing.report_url, 'https://hub.healthandfitness.org/2026-global-retention-report');
+  assert.equal(supportOf(NICHE_MAPS.fitness.expectations.find(e => e.id === 'flexible_payment')), 'hypothesis');
 });
