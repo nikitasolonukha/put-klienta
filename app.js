@@ -1,6 +1,6 @@
-import { STAGES, NICHES, QUESTIONS, CLIENT_RANGES, CHECK_RANGES, STUDIO_TOOLS } from './src/data.js';
-import { diagnose, nicheById, fmtRub } from './src/score.js';
-import { analyzeReviews } from './src/reviews.js';
+import { STAGES, NICHES, QUESTIONS, CLIENT_RANGES, CHECK_RANGES, STUDIO_TOOLS, questionFor, CHECK_LEGEND } from './src/data.js';
+import { diagnose, nicheById, fmtRub, REALISTIC } from './src/score.js';
+import { analyzeReviews, splitReviews, aggregate } from './src/reviews.js';
 import { pickFixes } from './src/fixes.js';
 import { SOURCES } from './src/sources.js';
 import { DEMO_REVIEWS } from './src/demo.js';
@@ -54,7 +54,7 @@ function viewStart() {
     <ul class="facts">
       <li><b>Без регистрации</b>ответы хранятся только в вашем браузере</li>
       <li><b>Без точных цифр</b>отвечайте на глаз, можно «не знаю»</li>
-      <li><b>С источниками</b>каждый коэффициент из исследований</li>
+      <li><b>С источниками</b>коэффициенты из исследований, допущения помечены</li>
     </ul>
     ${journeySvg()}
   </section>`;
@@ -89,7 +89,7 @@ function viewProfile() {
     <fieldset><legend>Сколько клиентов (визитов) в месяц?</legend><div class="chips" role="radiogroup">
       ${chips('clients', CLIENT_RANGES, state.clients)}<button class="chip soft" role="radio" aria-checked="${state.clients === 0}" data-clients="0">не знаю</button>
     </div></fieldset>
-    <fieldset><legend>Средний чек одного визита?</legend><div class="chips" role="radiogroup">
+    <fieldset><legend>${esc(CHECK_LEGEND[state.niche] || 'Средний чек одного визита?')}</legend><div class="chips" role="radiogroup">
       ${chips('check', CHECK_RANGES, state.check)}<button class="chip soft" role="radio" aria-checked="${state.check === 0}" data-check="0">не знаю</button>
     </div></fieldset>
     <label class="field"><span>Название бизнеса <i>(по желанию, подставим в тексты)</i></span>
@@ -108,7 +108,7 @@ function progress(idx) {
 
 function viewStage() {
   const stage = STAGES[state.stageIdx];
-  const qs = QUESTIONS.filter(q => q.stage === stage.id);
+  const qs = QUESTIONS.filter(q => q.stage === stage.id).map(q => questionFor(q, state.niche));
   const done = qs.every(q => state.answers[q.id] !== undefined);
   return `
   <section class="card step">
@@ -138,7 +138,7 @@ function viewReviews() {
     <label class="field"><span class="sr">Текст отзывов</span>
       <textarea id="reviews" rows="9" placeholder="Вставьте сюда 10–50 отзывов">${esc(state.reviews)}</textarea></label>
     <div class="row between wrap">
-      <button class="btn ghost small" data-act="reviews-demo">Вставить пример отзывов салона</button>
+      ${['beauty', 'other'].includes(state.niche) ? '<button class="btn ghost small" data-act="reviews-demo">Вставить пример отзывов салона</button>' : '<span></span>'}
       <span class="muted small" id="rv-count"></span>
     </div>
     <div class="row between">
@@ -151,13 +151,40 @@ function viewReviews() {
   </section>`;
 }
 
+function viewAnalyzing() {
+  return `<section class="card step"><p class="eyebrow">Почти готово</p><h2>Нейросеть читает ваши отзывы</h2><p class="muted">Размечаем каждый отзыв: похвала или жалоба и о чём именно. Обычно это 10–20 секунд.</p></section>`;
+}
+
+// Отзывы размечает нейросеть. Если она недоступна, отчёт строится без влияния отзывов на рубли.
+async function analyzeAndReport() {
+  state.rvAi = null;
+  const list = splitReviews(state.reviews || '').slice(0, 60);
+  if (!list.length) return go('report');
+  go('analyzing');
+  try {
+    const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'reviews', reviews: list.map(t => t.slice(0, 500)) }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok && Array.isArray(j.marks)) {
+      const full = splitReviews(state.reviews);
+      state.rvAi = { marks: full.map((_, i) => j.marks[i] || null) };
+    }
+  } catch {}
+  save(); go('report');
+}
+
 function compute() {
   const niche = nicheById(state.niche || 'other');
   const clients = state.clients || niche.clientsDefault;
   const check = state.check || niche.checkDefault;
-  const rv = state.reviews ? analyzeReviews(state.reviews) : null;
-  const d = diagnose({ niche: niche.id, clients, check, answers: state.answers, boost: rv?.stageBoost });
-  let acc = d.accuracy;
+  let rv = null;
+  if (state.reviews) {
+    const list = splitReviews(state.reviews);
+    rv = state.rvAi?.marks?.length === list.length ? aggregate(list, state.rvAi.marks, 'ai') : analyzeReviews(state.reviews);
+  }
+  // Рубли двигают только отзывы, размеченные нейросетью: правила без ИИ слишком грубые.
+  const d = diagnose({ niche: niche.id, clients, check, answers: state.answers, boost: rv?.source === 'ai' ? rv.stageBoost : null });
+  let acc = d.completeness;
   if (!state.clients) acc -= 10;
   if (!state.check) acc -= 10;
   if (!rv || rv.count < 5) acc -= 10;
@@ -174,7 +201,12 @@ function viewReport() {
   const { niche, clients, check, rv, d, accuracy } = compute();
   const main = d.top[0];
   const biz = state.business || 'ваш бизнес';
-  const fixesFor = st => pickFixes(st.id, d.picked, niche).slice(0, 2);
+  // Советуем только то, где ответ показал проблему: не предлагаем онлайн-запись тем, у кого она есть.
+  const fixesFor = st => {
+    const all = pickFixes(st.id, d.picked, niche, state.business);
+    const needed = all.filter(f => (d.picked[f.id]?.leak || 0) > 0);
+    return (needed.length ? needed : all.slice(0, 1)).slice(0, 2);
+  };
   const stageSources = id => [...new Set(QUESTIONS.filter(q => q.stage === id).flatMap(q => q.sources || []))];
 
   return `
@@ -183,11 +215,11 @@ function viewReport() {
       <p class="eyebrow">Экспресс-диагностика · ${esc(niche.name)}</p>
       <h1>${esc(biz[0].toUpperCase() + biz.slice(1))}: путь клиента на <span class="idx ${scoreClass(d.index)}">${d.index}</span> из 100</h1>
       <div class="kpis">
-        <div class="kpi"><span class="kpi-v">${fmtRub(d.total)}</span><span class="kpi-l">в год можно вернуть, осторожная оценка</span></div>
-        <div class="kpi"><span class="kpi-v">${main ? esc(main.name) : '—'}</span><span class="kpi-l">главная точка потерь</span></div>
-        <div class="kpi"><span class="kpi-v">${accuracy}%</span><span class="kpi-l">точность оценки${accuracyNote(rv)}</span></div>
+        <div class="kpi"><span class="kpi-v">${d.total ? `${fmtRub(d.realistic[0])} – ${fmtRub(d.realistic[1])}` : '—'}</span><span class="kpi-l">реально вернуть за год, если внедрить исправления</span></div>
+        <div class="kpi"><span class="kpi-v">${fmtRub(d.total)}</span><span class="kpi-l">разрыв с лучшей практикой в год, ${revShare(d.total, clients, check)} вашей выручки</span></div>
       </div>
-      <p class="muted small">Считали от ${clients.toLocaleString('ru-RU')} визитов в месяц и чека ${check.toLocaleString('ru-RU')} ₽${state.clients && state.check ? '' : ' (часть цифр типичная для сферы, вы ответили «не знаю»)'}.</p>
+      <p class="muted small">Главная точка потерь: <b>${main ? esc(main.name) : 'нет'}</b>. Полнота данных ${accuracy}%${accuracyNote(rv)}. Считали от ${clients.toLocaleString('ru-RU')} визитов в месяц и чека ${check.toLocaleString('ru-RU')} ₽${state.clients && state.check ? '' : ' (часть цифр типичная для сферы, вы ответили «не знаю»)'}.</p>
+      <p class="muted small">Это оценка порядка величин для выбора приоритетов, а не бухгалтерский расчёт. Разрыв — сколько вы недополучаете против лучшей практики. Целиком его не закрывает никто, поэтому реалистичная цель — ${REALISTIC[0] * 100}–${REALISTIC[1] * 100}% разрыва за год (наше допущение).</p>
     </div>
 
     <div class="card">
@@ -196,10 +228,10 @@ function viewReport() {
       <div class="stages">
         ${d.stages.map(s => `
         <details class="stage ${scoreClass(s.score)}">
-          <summary><span class="s-name">${esc(s.name)}</span><span class="s-bar" aria-hidden="true"><i style="width:${s.score}%"></i></span><span class="s-score">${s.score}</span><span class="s-money">${s.money ? '−' + fmtRub(s.money) : 'без потерь'}</span></summary>
+          <summary><span class="s-name">${esc(s.name)}</span><span class="s-bar" aria-hidden="true"><i style="width:${s.score}%"></i></span><span class="s-score">${s.score}</span><span class="s-money">${s.money ? 'разрыв ' + fmtRub(s.money) : 'без потерь'}</span></summary>
           <div class="s-body">
             <p>${esc(s.short)}. ${s.money ? 'Как посчитано: ' + esc(s.formula) + ' ≈ ' + fmtRub(s.money) + ' в год.' : 'По вашим ответам здесь всё хорошо.'}</p>
-            ${QUESTIONS.filter(q => q.stage === s.id).map(q => `<p class="ans"><span>${esc(q.text)}</span> <b>${esc(d.picked[q.id].label)}</b>${d.picked[q.id].leak > 0 ? `<br><i>Почему это важно: ${esc(q.why)}</i>` : ''}</p>`).join('')}
+            ${QUESTIONS.filter(q => q.stage === s.id).map(q => questionFor(q, niche.id)).map(q => `<p class="ans"><span>${esc(q.text)}</span> <b>${esc(d.picked[q.id].label)}</b>${d.picked[q.id].leak > 0 ? `<br><i>Почему это важно: ${esc(q.why)}</i>` : ''}</p>`).join('')}
             ${srcLinks(stageSources(s.id))}
           </div>
         </details>`).join('')}
@@ -213,21 +245,21 @@ function viewReport() {
     ${main ? `
     <div class="card focus">
       <p class="eyebrow">Начните отсюда</p>
-      <h2>${esc(main.name)}: ${fmtRub(main.money)} в год</h2>
+      <h2>${esc(main.name)}: разрыв ${fmtRub(main.money)} в год</h2>
       ${fixesFor(main).map(fixCard).join('')}
     </div>` : ''}
 
     ${d.top.slice(1).map(s => `
     <div class="card">
       <p class="eyebrow">Дальше</p>
-      <h2>${esc(s.name)}: ${fmtRub(s.money)} в год</h2>
+      <h2>${esc(s.name)}: разрыв ${fmtRub(s.money)} в год</h2>
       ${fixesFor(s).slice(0, 1).map(fixCard).join('')}
     </div>`).join('')}
 
     ${main ? `
     <div class="card tools">
       <h2>Чтобы закрыть «${esc(main.name)}» системно, а не разово</h2>
-      <p class="muted">Готовые инструменты студии «Бизнес пА-новому» для этого этапа:</p>
+      <p class="muted">Инструменты студии «Бизнес пА-новому» для этого этапа (описания с сайта студии):</p>
       <ul>${(STUDIO_TOOLS[main.id] || []).map(t => `<li><b>${esc(t.name)}</b> — ${esc(t.what)}</li>`).join('')}</ul>
     </div>` : ''}
 
@@ -247,10 +279,15 @@ function viewReport() {
 
     <div class="card sources">
       <h2>Откуда цифры</h2>
-      <p class="muted small">Коэффициенты взяты по нижней границе исследований, чтобы не преувеличивать потери. Это оценка для приоритетов, а не бухгалтерский расчёт.</p>
+      <p class="muted small">Коэффициенты взяты по нижней границе исследований, чтобы не преувеличивать потери. Часть исследований зарубежные, где есть российские данные, опираемся на них. Где цифры нет в исследованиях, это наше допущение, и оно помечено в пояснении к вопросу. Частота визитов по нишам и доля новых клиентов тоже допущения: открытых российских данных нет, точнее посчитает ваша CRM.</p>
       <ol>${Object.values(SOURCES).map(s => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>${s.note ? ` — ${esc(s.note)}` : ''}</li>`).join('')}</ol>
     </div>
   </section>`;
+}
+
+function revShare(total, clients, check) {
+  const p = total / (clients * check * 12) * 100;
+  return p < 1 ? 'меньше 1%' : `≈${Math.round(p)}%`;
 }
 
 function accuracyNote(rv) {
@@ -258,7 +295,7 @@ function accuracyNote(rv) {
   if (!state.clients || !state.check) miss.push('нет точных визитов или чека');
   if (Object.keys(state.answers).length < QUESTIONS.length || QUESTIONS.some(q => q.options[state.answers[q.id]]?.unknown)) miss.push('есть «не знаю»');
   if (!rv || rv.count < 5) miss.push('нет отзывов');
-  return miss.length ? `: ${miss.join(', ')}` : ': всё учтено';
+  return miss.length ? `: ${miss.join(', ')}` : ': ответы, цифры и отзывы учтены';
 }
 
 function viewReviewInsights(rv) {
@@ -266,7 +303,7 @@ function viewReviewInsights(rv) {
   return `
   <div class="card">
     <h2>Что говорят клиенты</h2>
-    <p class="muted">Разобрали ${rv.count} отзывов: ${rv.positive} тёплых, ${rv.negative} с претензией.</p>
+    <p class="muted">Разобрали ${rv.count} отзывов: ${rv.positive} тёплых, ${rv.negative} с претензией. ${rv.source === 'ai' ? 'Каждый отзыв разметила нейросеть, частые жалобы учтены в потерях этапов.' : 'Это черновая разметка по ключевым словам без нейросети: она может ошибаться, поэтому на рубли не влияет.'}</p>
     <div class="two">
       <div><h3>Хвалят</h3>${rv.praises.length ? rv.praises.map(t => `<div class="topic"><b>${esc(t.name)}</b> <span class="muted">${t.pos} упоминаний</span>${quote(t.quotes.pos[0])}</div>`).join('') : '<p class="muted">Явных тем похвалы не нашли.</p>'}</div>
       <div><h3>Жалуются</h3>${rv.complaints.length ? rv.complaints.map(t => `<div class="topic neg"><b>${esc(t.name)}</b> <span class="muted">${t.neg} упоминаний · этап «${esc(STAGES.find(s => s.id === t.stage).name)}»</span>${quote(t.quotes.neg[0])}</div>`).join('') : '<p class="muted">Жалоб почти нет, отлично.</p>'}</div>
@@ -297,7 +334,7 @@ async function runAi() {
     const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ summary: summaryText(), reviews: state.reviews || '' }) });
     const j = await r.json().catch(() => ({}));
     if (r.ok && j.ok) state.ai = j;
-    else state.ai = { error: r.status === 503 || r.status === 404 ? 'ИИ-разбор ещё не подключён на этом сайте. Всё остальное в отчёте посчитано по проверенным правилам и исследованиям.' : (j.error || 'Нейросеть не ответила, попробуйте ещё раз.') };
+    else state.ai = { error: r.status === 503 || r.status === 404 ? 'ИИ-разбор ещё не подключён на этом сайте. Остальной отчёт посчитан по правилам и исследованиям из списка ниже.' : (j.error || 'Нейросеть не ответила, попробуйте ещё раз.') };
   } catch { state.ai = { error: 'Нет связи с сервером, попробуйте ещё раз.' }; }
   save(); renderAi();
 }
@@ -344,7 +381,7 @@ function leadText(name, contact) {
     `${name}, ${contact}`,
     `Бизнес: ${state.business || 'не указан'} · ${niche.name}`,
     `Визитов в месяц: ${clients} · чек: ${check} ₽${state.clients && state.check ? '' : ' (часть по умолчанию)'}`,
-    `Индекс пути: ${d.index}/100 · потери ≈ ${fmtRub(d.total)} в год · точность ${accuracy}%`,
+    `Индекс пути: ${d.index}/100 · разрыв ≈ ${fmtRub(d.total)} в год (${revShare(d.total, clients, check)} выручки), реально вернуть ${fmtRub(d.realistic[0])}–${fmtRub(d.realistic[1])} · полнота данных ${accuracy}%`,
     ``,
     `Этапы (балл, потери в год):`,
     ...d.stages.map(s => `· ${s.name}: ${s.score} · ${s.money ? fmtRub(s.money) : 'ок'}`),
@@ -394,7 +431,7 @@ function drawCard() {
 
 function render() {
   document.getElementById('restart').hidden = state.step === 'start';
-  const views = { start: viewStart, profile: viewProfile, stage: viewStage, reviews: viewReviews, report: viewReport };
+  const views = { start: viewStart, profile: viewProfile, stage: viewStage, reviews: viewReviews, analyzing: viewAnalyzing, report: viewReport };
   app.innerHTML = (views[state.step] || viewStart)();
   if (state.step === 'reviews') updateCount();
 }
@@ -434,7 +471,7 @@ document.addEventListener('click', async e => {
     case 'stage-next': if (state.stageIdx === 5) return go('reviews'); state.stageIdx++; return go('stage');
     case 'reviews-back': state.stageIdx = 5; return go('stage');
     case 'reviews-skip': state.reviews = ''; state.ai = null; state.lead = null; return go('report');
-    case 'reviews-next': state.ai = null; state.lead = null; return go('report');
+    case 'reviews-next': state.ai = null; state.lead = null; return analyzeAndReport();
     case 'reviews-demo': state.reviews = DEMO_REVIEWS; save(); render(); return;
     case 'share': return share();
     case 'card': return drawCard();
@@ -479,7 +516,7 @@ function demo() {
     answers: { rating: 1, replies: 1, speed: 2, booking: 0, upsell: 1, packs: 2, after: 2, lost: 2, ask: 1, friend: 2, signature: 1, complaint: 1 },
     reviews: DEMO_REVIEWS,
   });
-  go('report');
+  analyzeAndReport();
 }
 
 render();
