@@ -117,8 +117,8 @@ test('отзывы: ответ организации и короткие отз
 });
 
 test('исправления: во всех нишах нет пустых шаблонов и чужих слов, у каждого есть метрика', () => {
-  const foreign = { auto: /стрижк|салон|студи|мастер Марин/i, clinic: /стрижк|кофе|студи/i, food: /стрижк|результат продержится|записать/i, kids: /стрижк|кофе/i, fitness: /стрижк|кофе/i };
-  for (const id of ['beauty', 'clinic', 'fitness', 'auto', 'food', 'kids', 'other']) {
+  const foreign = { auto: /стрижк|салон|студи|мастер Марин/i, clinic: /стрижк|кофе|студи|гигиен|зуб/i, dental: /стрижк|кофе|студи|анализ/i, cosmetology: /стрижк|кофе|зуб|гигиен|анализ/i, food: /стрижк|результат продержится|записать/i, kids: /стрижк|кофе/i, fitness: /стрижк|кофе/i };
+  for (const id of ['beauty', 'dental', 'cosmetology', 'clinic', 'fitness', 'auto', 'food', 'kids', 'other']) {
     const niche = nicheById(id);
     for (const bizName of ['', 'Тест']) {
       for (const s of STAGES) {

@@ -50,7 +50,7 @@ function viewStart() {
   <section class="hero">
     <p class="eyebrow">Для владельцев салонов, клиник, студий, сервисов и кафе</p>
     <h1>Короткая самопроверка: <em>где теряются клиенты</em> на пути к вам</h1>
-    <p class="lead">12 вопросов по шести этапам пути клиента. На выходе одно действие на завтра с готовым текстом, слабые этапы и, если вы знаете свои цифры, оценка в рублях с видимым расчётом. Это разминка перед «Анализом клиентского пути», который студия делает вместе с вами.</p>
+    <p class="lead">12–14 вопросов по шести этапам пути клиента, с вопросами под вашу нишу. На выходе одно действие на завтра с готовым текстом, слабые этапы и, если вы знаете свои цифры, оценка в рублях с видимым расчётом. Это разминка перед «Анализом клиентского пути», который студия делает вместе с вами.</p>
     <div class="hero-actions">
       <button class="btn primary big" data-act="begin">Пройти за 3 минуты</button>
       <button class="btn ghost" data-act="demo">Пример на выдуманном салоне</button>
@@ -242,11 +242,13 @@ function seenBlock(p) {
 }
 
 function priorityCard(p, i, pr) {
-  const imp = p.importance === 'high' ? 'высокая важность для клиентов ниши' : p.importance === 'medium' ? 'средняя важность для клиентов ниши' : 'общая самопроверка';
+  const imp = p.importance === 'high' ? 'высокая важность для клиентов ниши' : p.importance === 'medium' ? 'средняя важность для клиентов ниши' : p.importance === 'hypothesis' ? 'гипотеза' : 'общая самопроверка';
+  const sup = p.support === 'data' ? '<p class="sup ok">Подтверждено данными по вашей нише</p>' : p.support === 'hypothesis' ? '<p class="sup hyp">Гипотеза: прямых данных по вашей нише нет, проверьте на своих цифрах</p>' : '';
   return `
   <article class="prio ${p.status}">
     <p class="eyebrow">Приоритет ${i + 1} · ${p.status === 'measure' ? 'сначала измерить' : p.gap === 2 ? 'большой разрыв' : 'частичный разрыв'} · ${esc(imp)}</p>
     <h3>${esc(p.title)}</h3>
+    ${sup}
     <dl class="flow">
       <dt>Чего ждут клиенты</dt><dd>${esc(p.client_view || p.title)}</dd>
       <dt>Что видно у вас</dt><dd>${seenBlock(p)}${p.status === 'measure' ? '<p class="muted small">Вы ответили «не знаю». Это не штраф: сначала узнайте, как на самом деле.</p>' : ''}</dd>
@@ -256,6 +258,7 @@ function priorityCard(p, i, pr) {
     ${p.evidence.length || p.importance_basis ? `<details class="why"><summary>На чём это держится</summary>
       ${p.importance_basis ? `<p class="small">${esc(p.importance_basis)}</p>` : ''}
       ${p.evidence.length ? `<ul class="src">${p.evidence.map(evidenceLine).join('')}</ul>` : ''}
+      ${p.context_note ? `<p class="ctx">Контекст из других отраслей, не доказательство: ${esc(p.context_note)}</p>` : ''}
       ${p.context.length ? p.context.map(k => bestCard(k, true)).join('') : ''}
     </details>` : p.context.length ? `<details class="why"><summary>На чём это держится</summary>${p.context.map(k => bestCard(k, true)).join('')}</details>` : ''}
   </article>`;
@@ -277,7 +280,8 @@ function viewTomorrow(d) {
       <p>${esc(t.action)}</p>
       ${t.text ? `<div class="ready"><p>${esc(t.text)}</p><button class="btn ghost small" data-copy="${esc(t.text)}">Скопировать текст</button></div>` : ''}
       <p class="tip"><b>Через неделю проверьте:</b> ${esc(t.metric || '')}. Запишите цифру сегодня, чтобы было с чем сравнить.</p>
-      ${ks ? `<p class="muted small">Почему это первое: ${t.importance === 'high' ? 'для клиентов вашей ниши это одно из главных ожиданий' : 'это ожидание клиентов вашей ниши'}${t.status === 'gap' ? ', и по вашим ответам здесь разрыв' : ', а данных у вас пока нет'}. Источник: <a href="${esc(ks.url)}" target="_blank" rel="noopener">${esc(ks.publisher || ks.title)}, ${esc(ks.year)}</a> (${esc(ks.country)}, ${esc(KIND_LABEL[ks.kind] || '')}). Остальные — в «На чём это держится».</p>` : `<p class="muted small">Почему это первое: самый большой разрыв в ваших ответах. Отраслевой базы для вашей сферы у нас нет, поэтому это общая самопроверка.</p>`}
+      ${t.support === 'hypothesis' ? `<p class="muted small">Почему это первое: по вашим ответам здесь ${t.status === 'gap' ? 'разрыв' : 'нет данных'}, а по подтверждённым ожиданиям ниши разрывов не видно. Это гипотеза: прямых данных, что это ожидание важно клиентам вашей ниши, нет, поэтому через неделю сверьте результат со своими цифрами.${ks ? ` Косвенно: <a href="${esc(ks.url)}" target="_blank" rel="noopener">${esc(ks.publisher || ks.title)}, ${esc(ks.year)}</a> (${esc(ks.country)}).` : ''}</p>`
+      : ks ? `<p class="muted small">Почему это первое: ${t.importance === 'high' ? 'для клиентов вашей ниши это одно из главных ожиданий' : 'это ожидание клиентов вашей ниши'}${t.status === 'gap' ? ', и по вашим ответам здесь разрыв' : ', а данных у вас пока нет'}. Источник: <a href="${esc(ks.url)}" target="_blank" rel="noopener">${esc(ks.publisher || ks.title)}, ${esc(ks.year)}</a> (${esc(ks.country)}, ${esc(KIND_LABEL[ks.kind] || '')}). Остальные — в «На чём это держится».</p>` : `<p class="muted small">Почему это первое: самый большой разрыв в ваших ответах. Отраслевой базы для вашей сферы у нас нет, поэтому это общая самопроверка.</p>`}
     </div>`;
   return `
     <div class="card focus" id="tomorrow">
@@ -407,7 +411,7 @@ function aiPayload() {
     return { id: q.id, stage: STAGES.find(s => s.id === q.stage).name, question: q.text, answer: !opt || opt.unknown ? 'не знаю' : opt.label };
   });
   const pr = d.priorities.priorities;
-  const priorities = pr.map(p => ({ id: p.id, title: p.title, status: p.status, action: p.action }));
+  const priorities = pr.map(p => ({ id: p.id, title: p.title, status: p.status, action: p.action, hypothesis: p.support === 'hypothesis' }));
   // Принципы: доказательства приоритетов (своей ниши) и записи базы, все с id, чтобы проверка могла их сверить.
   const principles = [...new Map([
     ...pr.flatMap(p => p.evidence.map(e => [e.id, { id: e.id, who: `${e.publisher || e.title}, ${e.year}, ${e.country}`, principle: e.measured }])),
@@ -548,7 +552,7 @@ function leadText(name, contact) {
     ...d.stages.map(stageLine),
     ``,
     `Приоритеты (${d.priorities.mode === 'niche' ? 'по карте ожиданий ниши' : 'общая самопроверка, без отраслевого рейтинга'}):`,
-    ...d.priorities.priorities.map((p, i) => `${i + 1}. ${p.title} — ${p.status === 'measure' ? 'не знает, сначала измерить' : p.gap === 2 ? 'большой разрыв' : 'частичный разрыв'}: ${p.seen.map(x => `${x.question} — ${x.answer}`).join('; ')}`),
+    ...d.priorities.priorities.map((p, i) => `${i + 1}. ${p.title} — ${p.status === 'measure' ? 'не знает, сначала измерить' : p.gap === 2 ? 'большой разрыв' : 'частичный разрыв'}${p.support === 'hypothesis' ? ' (гипотеза, прямых данных по нише нет)' : ''}: ${p.seen.map(x => `${x.question} — ${x.answer}`).join('; ')}`),
     `Не знает: ${questionsFor(niche.id).filter(q => !(state.answers[q.id] >= 0) || q.options[state.answers[q.id]]?.unknown).map(q => q.text).join('; ') || 'нет'}`,
   ];
   if (rv && rv.count) lines.push('', `Отзывы: ${rv.count} шт., жалобы: ${rv.complaints.map(t => `${t.name} (${t.neg})`).join(', ') || 'нет'}`);
@@ -669,7 +673,7 @@ document.addEventListener('submit', async e => {
 
 async function share() {
   const url = location.origin + location.pathname;
-  const text = 'Короткая самопроверка для владельца бизнеса в сфере услуг: 12 вопросов о пути клиента, на выходе действие на завтра с готовым текстом. Бесплатно и без регистрации.';
+  const text = 'Короткая самопроверка для владельца бизнеса в сфере услуг: 12–14 вопросов о пути клиента, на выходе действие на завтра с готовым текстом. Бесплатно и без регистрации.';
   if (navigator.share) { try { await navigator.share({ title: 'Путь клиента', text, url }); return; } catch {} }
   copy(`${text}\n${url}`);
 }

@@ -82,9 +82,9 @@ async function insightsMode(body, res) {
     id: String(p?.id || '').slice(0, 60), who: String(p?.who || '').slice(0, 100), principle: String(p?.principle || '').slice(0, 300),
   })).filter(p => p.id);
   const priorities = (Array.isArray(body.priorities) ? body.priorities : []).slice(0, 3).map(p => ({
-    id: String(p?.id || '').slice(0, 60), title: String(p?.title || '').slice(0, 120), status: p?.status === 'measure' ? 'measure' : 'gap', action: String(p?.action || '').slice(0, 400),
+    id: String(p?.id || '').slice(0, 60), title: String(p?.title || '').slice(0, 120), status: p?.status === 'measure' ? 'measure' : 'gap', hypothesis: p?.hypothesis === true, action: String(p?.action || '').slice(0, 400),
   })).filter(p => p.id);
-  const user = `Сфера: ${niche || 'не указана'}\n\nПриоритеты (порядок выбран кодом, не меняй его):\n${priorities.length ? priorities.map((p, i) => `${i + 1}. [${p.id}] ${p.title}${p.status === 'measure' ? ' (данных нет, сначала измерить)' : ''}. Действие: ${p.action}`).join('\n') : 'нет'}\n\nОтветы анкеты:\n${answers.map(a => `[${a.id}] этап «${a.stage}»: ${a.question} — ${a.answer}`).join('\n')}\n\nПринципы из базы:\n${principles.length ? principles.map(p => `[${p.id}] ${p.who}: ${p.principle}`).join('\n') : 'нет'}\n\nОтзывы:\n${reviews.length ? reviews.map((t, i) => `${i + 1}. ${t}`).join('\n') : 'нет'}`;
+  const user = `Сфера: ${niche || 'не указана'}\n\nПриоритеты (порядок выбран кодом, не меняй его):\n${priorities.length ? priorities.map((p, i) => `${i + 1}. [${p.id}] ${p.title}${p.status === 'measure' ? ' (данных нет, сначала измерить)' : ''}${p.hypothesis ? ' (гипотеза: прямых данных по нише нет, не называй это доказанным)' : ''}. Действие: ${p.action}`).join('\n') : 'нет'}\n\nОтветы анкеты:\n${answers.map(a => `[${a.id}] этап «${a.stage}»: ${a.question} — ${a.answer}`).join('\n')}\n\nПринципы из базы:\n${principles.length ? principles.map(p => `[${p.id}] ${p.who}: ${p.principle}`).join('\n') : 'нет'}\n\nОтзывы:\n${reviews.length ? reviews.map((t, i) => `${i + 1}. ${t}`).join('\n') : 'нет'}`;
   const data = await callModel(SYSTEM, user, process.env, 0.3);
   const checked = guardAnswer(data, { answerIds: answers.map(a => a.id), reviews, principleIds: principles.map(p => p.id), priorityIds: priorities.map(p => p.id), inputText: user });
   return res.status(200).json({ ok: true, ...checked });

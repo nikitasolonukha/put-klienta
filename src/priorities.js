@@ -14,7 +14,7 @@
 // Для ниш без карты — общая самопроверка: порядок только по величине разрыва в ответах, без отраслевого рейтинга.
 //
 // Никаких рублей и процентов здесь нет: приоритет не зависит от цифр, которые владелец мог не знать.
-import { STAGES, QUESTIONS, questionFor, questionsFor } from './data.js';
+import { STAGES, QUESTIONS, NICHES, questionFor, questionsFor } from './data.js';
 import { NICHE_MAPS, GENERAL_EXPECT } from './expectations.js';
 import { forQuestion, byId, fitFor } from './knowledge.js';
 import { FIXES, fill } from './fixes.js';
@@ -27,14 +27,26 @@ export const KIND_LABEL = {
   other_industry: 'другая отрасль, только контекст',
 };
 const KIND_RANK = { behavior: 0, survey: 1, company: 2, mechanism: 3, other_industry: 4 };
-const IMP_RANK = { high: 0, medium: 1 };
+const IMP_RANK = { high: 0, medium: 1, hypothesis: 2 };
+
+// Подтверждено ли ожидание данными именно этой ниши: есть доказательство из ниши (in_niche не false)
+// типа «поведение» или «опрос». Иначе это гипотеза — она идёт после подтверждённых и так и подписана.
+// Карта может сама понизить ожидание до гипотезы (support: 'hypothesis'), но не повысить без доказательств.
+export function supportOf(e) {
+  if (e.support === 'hypothesis') return 'hypothesis';
+  return (e.evidence || []).some(ev => ev.in_niche !== false && ['behavior', 'survey'].includes(ev.kind)) ? 'data' : 'hypothesis';
+}
+
+// Сколько подтверждённых ожиданий нужно, чтобы показывать отраслевую карту, а не общую самопроверку.
+export const MIN_CONFIRMED = 3;
 
 export const RULE_TEXT = [
   'Сначала то, где по вашим ответам или отзывам виден разрыв.',
   'Среди них — что для клиентов вашей ниши важнее по исследованиям (высокая или средняя важность, без точных весов).',
   'При равной важности — где разрыв больше.',
   'При равенстве — где данные надёжнее: отзывы подтверждают ответ, а доказательство — поведение клиентов, а не опрос.',
-  'При полном равенстве — что раньше на пути клиента: сначала то, что мешает прийти, потом то, что мешает вернуться.',
+  'При полном равенстве — что раньше на пути клиента, то есть раньше в анкете: сначала то, что мешает прийти, потом то, что мешает вернуться.',
+  'Гипотезы — ожидания без прямых данных по вашей нише — стоят после подтверждённых, с пометкой «гипотеза».',
   '«Не знаю» не штрафуется: такой пункт становится измерением и стоит после явных разрывов.',
 ];
 export const GENERAL_RULE_TEXT = [
@@ -44,7 +56,8 @@ export const GENERAL_RULE_TEXT = [
 ];
 
 export function hasMap(nicheId) {
-  return !!NICHE_MAPS[nicheId];
+  const m = NICHE_MAPS[nicheId];
+  return !!m && m.expectations.filter(e => supportOf(e) === 'data').length >= MIN_CONFIRMED;
 }
 
 // Разрыв по ответу: 0 — нет, 1 — частичный, 2 — большой, null — ответа нет или «не знаю».
@@ -63,14 +76,15 @@ function readAnswer(q, answers, override) {
   return { q, known: true, label: opt.label, gap: gaps[idx] ?? 0 };
 }
 
-// Сигнал из отзывов по темам: сколько отзывов с жалобой на тему.
+// Сигнал из отзывов: сколько РАЗНЫХ отзывов жалуются хотя бы на одну тему ожидания.
+// Отзыв с несколькими темами одного ожидания считается один раз.
 function reviewSignal(rv, topics = []) {
   if (!rv?.count || !topics.length) return null;
-  const hits = (rv.topics || []).filter(t => topics.includes(t.id) && t.neg > 0);
-  const neg = hits.reduce((a, t) => a + t.neg, 0);
-  if (!neg) return { neg: 0, count: rv.count, names: [], quote: null };
-  const quote = hits.flatMap(t => t.quotes?.neg || [])[0] || null;
-  return { neg, count: rv.count, names: hits.map(t => t.name), quote };
+  const hit = (rv.items || []).filter(it => it.neg.some(id => topics.includes(id)));
+  const names = (rv.topics || []).filter(t => topics.includes(t.id) && hit.some(it => it.neg.includes(t.id))).map(t => t.name);
+  const q = hit[0]?.text || null;
+  const quote = q && q.length > 220 ? q.slice(0, 217).replace(/\s+\S*$/, '') + '…' : q;
+  return { neg: hit.length, count: rv.count, names, quote };
 }
 
 // Жалобы в отзывах считаем подтверждением разрыва, если их хотя бы две или это не меньше 10% отзывов.
@@ -91,11 +105,13 @@ function compare(a, b) {
 
 // Ожидания ниши с картой.
 function nicheItems(nicheId, answers, rv) {
-  const qs = Object.fromEntries(questionsFor(nicheId).map(q => [q.id, q]));
-  const stageIdx = id => STAGES.findIndex(st => st.id === qs[id]?.stage);
+  const list = questionsFor(nicheId);
+  const qs = Object.fromEntries(list.map(q => [q.id, q]));
+  // Позиция вопроса в анкете: анкета идёт по пути клиента, этап за этапом, поэтому это и есть порядок пути.
+  const pos = id => list.findIndex(q => q.id === id);
   return NICHE_MAPS[nicheId].expectations.map(e => {
-    // Последняя ступень правила — порядок пути клиента: раньше на пути, раньше в списке.
-    const order = Math.min(...e.questions.filter(id => qs[id]).map(stageIdx));
+    // Последняя ступень правила — порядок пути клиента: чей первый вопрос раньше в анкете, тот выше.
+    const order = Math.min(...e.questions.filter(id => qs[id]).map(pos));
     const read = e.questions.filter(id => qs[id]).map(id => readAnswer(qs[id], answers, e.gaps?.[id]));
     const known = read.filter(r => r.known);
     const sig = reviewSignal(rv, e.reviewTopics);
@@ -105,9 +121,10 @@ function nicheItems(nicheId, answers, rv) {
     // Отзывы — данные о самом бизнесе: жалобы поднимают разрыв до частичного, даже если ответ «всё хорошо» или «не знаю».
     if (confirm && !gap) { gap = 1; gapFrom = 'reviews'; }
     const status = gap ? 'gap' : known.length === read.length && read.length ? 'ok' : 'measure';
+    const support = supportOf(e);
     return {
-      id: e.id, order, mode: 'niche', title: e.title, client_view: e.client_view,
-      importance: e.importance, importance_basis: e.importance_basis,
+      id: e.id, order, mode: 'niche', title: e.title, client_view: e.client_view, support,
+      importance: support === 'data' ? e.importance : 'hypothesis', importance_basis: e.importance_basis,
       status, gap: gap || 0, gapFrom, reviewsConfirm: confirm, reviews: sig,
       seen: read.map(r => ({ question: r.q.text, answer: r.label, gap: r.gap, qid: r.q.id })),
       unknown: read.filter(r => !r.known).map(r => r.q.text),
@@ -115,7 +132,7 @@ function nicheItems(nicheId, answers, rv) {
       action: status === 'measure' ? e.measure : e.action,
       text: status === 'measure' ? '' : e.text || '',
       metric: status === 'measure' ? e.measure_metric || e.metric : e.metric,
-      evidence: e.evidence, evidenceRank: bestEvidenceRank(e.evidence),
+      evidence: e.evidence, evidenceRank: bestEvidenceRank(e.evidence), context_note: e.context_note || '',
       context: (e.context || []).map(id => byId(id)).filter(Boolean).map(k => ({ ...k, ...fitFor(k, nicheId) })),
       questions: e.questions,
     };
@@ -135,9 +152,10 @@ function generalItems(nicheId, answers, rv) {
     if (confirm && !gap) { gap = 1; gapFrom = 'reviews'; }
     const status = gap ? 'gap' : r.known ? 'ok' : 'measure';
     const stageFix = (FIXES[q.stage] || []).find(f => f.id === q.id);
-    const f = stageFix ? fill(stageFix, { id: nicheId }) : null;
+    const niche = NICHES.find(n => n.id === nicheId) || NICHES[NICHES.length - 1];
+    const f = stageFix ? fill(stageFix, niche) : null;
     return {
-      id: q.id, order, mode: 'general', title: g.title || q.text, client_view: g.client_view || '',
+      id: q.id, order, mode: 'general', title: g.title || q.text, client_view: g.client_view || '', support: null,
       importance: null, importance_basis: '',
       status, gap: gap || 0, gapFrom, reviewsConfirm: confirm, reviews: sig,
       seen: [{ question: q.text, answer: r.label, gap: r.gap, qid: q.id }],

@@ -225,3 +225,6 @@ details.why { margin: 10px 0 4px; }
 details.why summary { cursor: pointer; color: var(--accent); font-size: 14px; }
 details.why ul.src li { margin-bottom: 8px; }
 .ctx { margin: 0 0 6px; font-size: 13px; color: var(--mid); }
+.sup { margin: -6px 0 12px; font-size: 13px; }
+.sup.ok { color: var(--good); }
+.sup.hyp { color: var(--mid); }

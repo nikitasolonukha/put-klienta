@@ -1,6 +1,5 @@
 // Разбор отзывов. Основной путь — нейросеть (api/ai.js, mode=reviews) размечает каждый отзыв.
 // Запасной путь без ИИ — правила ниже: черновая разметка, рубли по ней не меняются.
-import { STAGE_MAX_LEAK } from './data.js';
 
 export const TOPICS = [
   { id: 'wait',     stage: 'first',  name: 'Ожидание и опоздания', stems: ['ожидан', 'ждал', 'ждат', 'очеред', 'задерж', 'опозда', 'перенес', 'перенёс', 'долго'] },
@@ -97,12 +96,8 @@ export function aggregate(reviews, marks, source) {
   const topics = TOPICS.map(t => ({ ...t, ...stats[t.id] }));
   const praises = topics.filter(t => t.pos > 0).sort((a, b) => b.pos - a.pos).slice(0, 3);
   const complaints = topics.filter(t => t.neg > 0).sort((a, b) => b.neg - a.neg).slice(0, 3);
-  // Частые жалобы добавляют этапу потерь: до 30% от максимума этапа, пропорционально доле отзывов с жалобой.
-  const stageBoost = {};
-  for (const c of complaints) {
-    const share = reviews.length ? c.neg / reviews.length : 0;
-    const max = STAGE_MAX_LEAK[c.stage];
-    stageBoost[c.stage] = Math.min(max * 0.3, (stageBoost[c.stage] || 0) + share * max * 0.5);
-  }
-  return { count: reviews.length, positive, negative, praises, complaints, topics, stageBoost, source };
+  // По отзыву: темы жалоб и цитата. Нужно, чтобы считать отзывы, а не упоминания тем:
+  // отзыв с жалобой и на ожидание, и на запись — это один недовольный клиент, а не два.
+  const items = marks.map((m, i) => ({ neg: [...new Set((m?.neg || []).filter(id => stats[id]))], text: reviews[i] }));
+  return { count: reviews.length, positive, negative, praises, complaints, topics, items, source };
 }

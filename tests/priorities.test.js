@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prioritize, hasMap, KIND_LABEL } from '../src/priorities.js';
+import { prioritize, hasMap, supportOf, MIN_CONFIRMED, KIND_LABEL } from '../src/priorities.js';
 import { NICHE_MAPS } from '../src/expectations.js';
-import { questionsFor } from '../src/data.js';
+import { questionsFor, NICHES } from '../src/data.js';
 import { diagnose } from '../src/score.js';
 import { forQuestion } from '../src/knowledge.js';
 import { guardAnswer } from '../lib/aiGuard.js';
@@ -19,17 +19,19 @@ function best(niche) {
 }
 
 test('карта ожиданий: у каждого ожидания вопросы, действие, метрика, измерение и проверяемые доказательства', () => {
-  for (const niche of ['beauty', 'food', 'auto']) {
+  for (const niche of Object.keys(NICHE_MAPS)) {
     const map = NICHE_MAPS[niche];
     assert.ok(map, niche);
     assert.ok(map.expectations.length >= 3 && map.expectations.length <= 5, `${niche}: 3–5 ожиданий`);
     const qids = new Set(questionsFor(niche).map(q => q.id));
-    let ru = 0;
+    let ru = 0, fresh = 0;
     for (const e of map.expectations) {
       assert.ok(['high', 'medium'].includes(e.importance), e.id);
       assert.ok(e.importance_basis.length > 40, `${e.id}: обоснование важности`);
       for (const q of e.questions) assert.ok(qids.has(q), `${e.id}: вопрос ${q} есть в анкете ниши`);
       for (const f of ['title', 'client_view', 'problem', 'action', 'metric', 'measure']) assert.ok(e[f], `${e.id}: ${f}`);
+      // Гипотеза может быть без доказательств, но тогда это видно в отчёте.
+      if (supportOf(e) === 'hypothesis') continue;
       assert.ok(e.evidence.length >= 1, e.id);
       for (const ev of e.evidence) {
         assert.match(ev.url, /^https:\/\//, ev.id);
@@ -37,12 +39,15 @@ test('карта ожиданий: у каждого ожидания вопро
         for (const f of ['country', 'sample', 'period', 'measured', 'transfer']) assert.ok(ev[f], `${ev.id}: ${f}`);
         assert.ok(ev.year >= 2003, ev.id);
       }
-      assert.ok(e.evidence.some(ev => ['behavior', 'survey'].includes(ev.kind)), `${e.id}: есть поведение или опрос по нише`);
-      // Свежесть: у каждого ожидания есть источник 2025–2026.
-      assert.ok(e.evidence.some(ev => ev.year >= 2025), `${e.id}: есть источник 2025–2026`);
+      assert.ok(e.evidence.some(ev => ev.in_niche !== false && ['behavior', 'survey'].includes(ev.kind)), `${e.id}: есть поведение или опрос именно по нише`);
+      // Свежесть: у каждого подтверждённого ожидания источник не старше 2024, у большинства — 2025–2026.
+      assert.ok(e.evidence.some(ev => ev.year >= 2024), `${e.id}: есть источник 2024–2026`);
+      if (e.evidence.some(ev => ev.year >= 2025)) fresh++;
       if (e.evidence.some(ev => /Россия/.test(ev.country))) ru++;
     }
     assert.ok(ru >= 2, `${niche}: минимум 2 ожидания с российским подтверждением`);
+    assert.ok(fresh >= 3, `${niche}: минимум 3 ожидания с источником 2025–2026`);
+    assert.ok(hasMap(niche), `${niche}: не меньше ${MIN_CONFIRMED} подтверждённых ожиданий`);
   }
 });
 
@@ -57,7 +62,12 @@ test('регрессия: стоматология не становится о�
   assert.notEqual(cards[0].id, 'dentist_reminder_postcard');
   assert.equal(cards.find(k => k.id === 'dentist_reminder_postcard')?.fit, 'context');
   // А для клиники та же запись — своя отрасль.
-  assert.equal(forQuestion('after', 3, 'clinic').find(k => k.id === 'dentist_reminder_postcard')?.fit, 'niche');
+  assert.equal(forQuestion('after', 3, 'dental').find(k => k.id === 'dentist_reminder_postcard')?.fit, 'niche');
+  // После разделения ниш стоматологическое исследование — только контекст для косметологии и медклиники.
+  for (const n of ['cosmetology', 'clinic']) {
+    const k = forQuestion('after', 10, n).find(x => x.id === 'dentist_reminder_postcard');
+    if (k) assert.equal(k.fit, 'context', n);
+  }
 });
 
 test('регрессия: приоритет меняется, когда меняются релевантные ответы', () => {
@@ -112,14 +122,16 @@ test('отзывы — данные о бизнесе: жалобы подним
   const a = best('food');
   const quiet = prioritize({ niche: 'food', answers: a });
   assert.equal(quiet.priorities.filter(p => p.status === 'gap').length, 0);
-  const rv = { count: 10, topics: [{ id: 'wait', name: 'Ожидание и опоздания', neg: 3, quotes: { neg: ['ждали кофе 20 минут'] } }] };
+  const rv = { count: 10, topics: [{ id: 'wait', name: 'Ожидание и опоздания', neg: 3 }], items: [{ neg: ['wait'], text: 'ждали кофе 20 минут' }, { neg: ['wait'], text: 'очередь' }, { neg: ['wait'], text: 'долго' }] };
   const loud = prioritize({ niche: 'food', answers: a, reviews: rv });
   assert.equal(loud.tomorrow.id, 'fast_service');
   assert.equal(loud.tomorrow.gapFrom, 'reviews');
 });
 
 test('ниши без карты: общая самопроверка без отраслевого рейтинга', () => {
-  for (const n of ['clinic', 'fitness', 'kids', 'other']) {
+  const without = NICHES.map(n => n.id).filter(id => !NICHE_MAPS[id]);
+  assert.ok(without.includes('other'));
+  for (const n of without) {
     assert.equal(hasMap(n), false);
     const r = prioritize({ niche: n, answers: worst(n) });
     assert.equal(r.mode, 'general');
@@ -151,4 +163,88 @@ test('кафе: пояснение к вопросу «после первого
   const q = questionsFor('food').find(x => x.id === 'after');
   assert.doesNotMatch(`${q.why} ${q.basis} ${q.sources.join(' ')}`, /стоматолог|altmann/i);
   assert.match(questionsFor('beauty').find(x => x.id === 'after').why, /стоматолог/, 'у салона пояснение прежнее, с пометкой о другой отрасли в basis');
+});
+
+test('регрессия: отзыв с несколькими темами одного ожидания считается один раз', async () => {
+  const { aggregate } = await import('../src/reviews.js');
+  const texts = Array.from({ length: 20 }, (_, i) => `отзыв ${i}`);
+  const marks = texts.map(() => ({ tone: 'pos', pos: ['master'], neg: [] }));
+  // Один недовольный клиент жалуется и на ожидание, и на запись: обе темы относятся к одному ожиданию салона.
+  marks[0] = { tone: 'neg', pos: [], neg: ['wait', 'contact'] };
+  const rv = aggregate(texts, marks, 'ai');
+  const r = prioritize({ niche: 'beauty', answers: best('beauty'), reviews: rv });
+  const p = r.all.find(x => x.id === 'easy_find_and_book');
+  assert.equal(p.reviews.neg, 1, 'одна жалоба, а не две');
+  assert.equal(p.reviewsConfirm, false, 'одна жалоба из 20 не подтверждает разрыв');
+  assert.equal(p.status, 'ok');
+  // Два разных отзыва — уже подтверждение.
+  marks[1] = { tone: 'neg', pos: [], neg: ['contact'] };
+  const r2 = prioritize({ niche: 'beauty', answers: best('beauty'), reviews: aggregate(texts, marks, 'ai') });
+  assert.equal(r2.all.find(x => x.id === 'easy_find_and_book').reviews.neg, 2);
+  assert.equal(r2.all.find(x => x.id === 'easy_find_and_book').status, 'gap');
+});
+
+test('карта, где подтверждено меньше трёх ожиданий, показывается как общая самопроверка', () => {
+  const saved = NICHE_MAPS.kids;
+  try {
+    NICHE_MAPS.kids = { expectations: saved.expectations.map((e, i) => i < 3 ? { ...e, support: 'hypothesis' } : e) };
+    assert.equal(hasMap('kids'), false);
+    const r = prioritize({ niche: 'kids', answers: worst('kids') });
+    assert.equal(r.mode, 'general', 'мало данных — честно общая самопроверка, а не отраслевая оценка');
+  } finally { NICHE_MAPS.kids = saved; }
+});
+
+test('гипотеза идёт после подтверждённых ожиданий и подписана', () => {
+  const saved = NICHE_MAPS.fitness;
+  try {
+    const ex = saved.expectations.map((e, i) => i === 0 ? { ...e, support: 'hypothesis' } : e);
+    NICHE_MAPS.fitness = { expectations: ex };
+    const r = prioritize({ niche: 'fitness', answers: worst('fitness') });
+    const h = r.all.find(p => p.id === ex[0].id);
+    assert.equal(h.support, 'hypothesis');
+    assert.equal(h.importance, 'hypothesis');
+    assert.equal(h.status, 'gap');
+    assert.ok(!r.priorities.some(p => p.id === h.id), 'при трёх подтверждённых разрывах гипотеза не попадает в приоритеты');
+    assert.ok(r.priorities.every(p => p.support === 'data'));
+    assert.ok(r.rule.some(t => t.includes('гипотеза')));
+  } finally { NICHE_MAPS.fitness = saved; }
+});
+
+test('новые ниши: «не знаю» везде даёт задачи на измерение, без сумм', () => {
+  for (const niche of Object.keys(NICHE_MAPS)) {
+    // Как в интерфейсе: вариант «не знаю» из списка, а где его нет — кнопка «не знаю» (-1).
+    const unknown = Object.fromEntries(questionsFor(niche).map(q => [q.id, q.options.findIndex(o => o.unknown)]));
+    const r = prioritize({ niche, answers: unknown });
+    assert.equal(r.mode, 'niche', niche);
+    assert.ok(r.priorities.length >= 1, niche);
+    for (const p of r.priorities) { assert.equal(p.status, 'measure', `${niche}/${p.id}`); assert.ok(p.action && p.metric, `${niche}/${p.id}`); assert.equal(p.text, ''); }
+    const d = diagnose({ niche, answers: unknown, clients: 100, check: 1000 });
+    assert.equal(d.main, null, `${niche}: нет главной потери без ответов`);
+  }
+});
+
+test('стоматология и косметология разведены: разные вопросы, ожидания и советы', () => {
+  const dq = new Set(questionsFor('dental').map(q => q.id)), cq = new Set(questionsFor('cosmetology').map(q => q.id));
+  assert.ok(dq.has('dental_fear_check') && !cq.has('dental_fear_check'));
+  assert.ok(cq.has('cosm_proof_safety') && !dq.has('cosm_proof_safety'));
+  const d = prioritize({ niche: 'dental', answers: worst('dental') }), c = prioritize({ niche: 'cosmetology', answers: worst('cosmetology') });
+  const ids = r => new Set(r.all.map(p => p.id));
+  for (const id of ids(d)) assert.ok(!ids(c).has(id), id);
+  assert.notEqual(d.tomorrow.action, c.tomorrow.action);
+  // Доказательства одной ниши не подкладываются другой.
+  for (const p of c.all) for (const ev of p.evidence) assert.ok(!/стоматолог|dental|dentist/i.test(`${ev.id} ${ev.title}`), `${p.id}: ${ev.id}`);
+});
+
+test('стоматология: гипотезы помечены и не выдаются за данные', () => {
+  const r = prioritize({ niche: 'dental', answers: worst('dental') });
+  const hyp = r.all.filter(p => p.support === 'hypothesis').map(p => p.id).sort();
+  assert.deepEqual(hyp, ['dental_recall', 'dental_reviews']);
+  assert.ok(r.priorities.every(p => p.support === 'data'), 'при худших ответах первыми идут подтверждённые');
+});
+
+test('в каждой карте нет скрытой ничьей: последняя ступень правила различает все ожидания', () => {
+  for (const niche of Object.keys(NICHE_MAPS)) {
+    const orders = prioritize({ niche, answers: {} }).all.map(p => p.order);
+    assert.equal(new Set(orders).size, orders.length, `${niche}: два ожидания начинаются с одного вопроса — порядок решал бы файл`);
+  }
 });
