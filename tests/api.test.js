@@ -120,3 +120,9 @@ test('ИИ: ссылка на принцип, которого нет в баз�
   assert.equal(g.facts[1].principle, undefined);
   assert.ok(g.flags.some(f => f.includes('invented_guru')));
 });
+
+test('обезличивание: мессенджеры и бренды не превращаются в имена', () => {
+  const t = anonymize('Не могла дозвониться два дня, в WhatsApp ответили вечером. Писала в Telegram и в Яндекс Картах, мастер Алёна молодец.');
+  assert.ok(t.includes('WhatsApp') && t.includes('Telegram') && t.includes('Яндекс Картах'), t);
+  assert.ok(!t.includes('Алёна'), t);
+});
